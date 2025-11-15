@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build artifacts
+build/
+dist/
+tmp/
+*.tmp
+
+# Runtime data & caches
+.cache/
+coverage/
+
+# Environment & secrets
+.env
+.env.*
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor / OS files
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
