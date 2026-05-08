@@ -66,6 +66,9 @@ const animeSchema = new mongoose.Schema({
     type: String,
     index: true
   },
+  tmdbId: {
+    type: String,
+  },
   images: {
     type: Object,
     required: true,

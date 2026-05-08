@@ -111,7 +111,6 @@ router.get('/', async (req, res) => {
   }
 });
 
-
 // GET /api/anime/:id - Get specific anime
 router.get('/:id', async (req, res) => {
   try {
@@ -242,8 +241,23 @@ router.get('/:id/episodes', async (req, res) => {
   }
 });
 
-
-
+router.get('/tmdb/:name', async (req, res) => {
+  try {
+    const { name } = req.params;
+    const tmdbId = await new AnimeManager().getTMDBAnimeByAnimeName(name);
+    res.json({
+      success: true,
+      message: 'Success',
+      data: tmdbId
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve TMDB anime',
+      error: error.message
+    });
+  }
+});
 // PUT /api/anime/:id - Update anime
 router.put('/:id', async (req, res) => {
   try {

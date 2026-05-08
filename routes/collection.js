@@ -127,10 +127,10 @@ router.post('/anime/localized/add', async (req, res) => {
                 message: 'Customer ID is required',
             });
         }
-        if(!collectionItems.bgmId || !collectionItems.mikananiId || !collectionItems.subtitle){
+        if(!collectionItems.bgmId){
             return res.status(400).json({
                 success: false,
-                message: 'BGM ID, Mikanani ID, and subtitle are required',
+                message: 'BGM ID is required',
             });
         }
         let anime = await new AnimeManager().getAnimeByLocalizedId(collectionItems.bgmId, "ZH_CN");
