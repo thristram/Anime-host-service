@@ -16,6 +16,11 @@ const animeFileKeywordsSchema = new mongoose.Schema({
     required: false,
     default: 0,
   },
+  isPreferred: {
+    type: Boolean,
+    required: false,
+    default: false,
+  },
 });
 
 animeFileKeywordsSchema.index({ keyword: 1, animeId: 1 }, { unique: true });
