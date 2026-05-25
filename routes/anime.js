@@ -304,12 +304,12 @@ router.delete('/:id', async (req, res) => {
 });
 router.post('/:id/update', async (req, res) => {
   try {
-    const { tmdbId, tmdbSeasonId, preferredFileName, preferredFolderPath, searchKeywords } = req.body;
+    const { tmdbId, tmdbSeasonId, preferredFileName, preferredFolderPath, nsfwFolder, searchKeywords } = req.body;
     const { id } = req.params;
     const animeManager = new AnimeManager();
     console.log('Updating anime TMDB info for id:', id, tmdbId, tmdbSeasonId, searchKeywords);
     
-    let anime = await animeManager.updateAnime(id, {tmdbId, tmdbSeasonId, preferredFileName, preferredFolderPath}, searchKeywords);
+    let anime = await animeManager.updateAnime(id, {tmdbId, tmdbSeasonId, preferredFileName, nsfwFolder, preferredFolderPath}, searchKeywords);
     res.json({
       success: true,
       message: 'Success',

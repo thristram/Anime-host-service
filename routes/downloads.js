@@ -15,7 +15,11 @@ router.post('/scan', async (req, res) => {
         //     });
         // }
 
-        const sourcePath = req.body.path || process.env.DOWNLOADS_PATH || '';
+        const sourcePath = req.body.sourcePath || process.env.DOWNLOADS_PATH || '';
+        const remotePath = req.body.remotePath || '';
+        const storagePath = req.body.storagePath || '';
+        const archivePath = req.body.archivePath || '';
+        const storageNSFWPath = req.body.storageNSFWPath || "";
 
         if (!sourcePath) {
             return res.status(400).json({
@@ -24,8 +28,7 @@ router.post('/scan', async (req, res) => {
             });
         }
 
-        const fileManager = new FileManager();
-        fileManager.sourcePath = sourcePath;
+        const fileManager = new FileManager(sourcePath, remotePath, storagePath, archivePath, storageNSFWPath);
 
         const videos = await fileManager.getPreferredFileNameFromPath(sourcePath);
 

@@ -98,6 +98,11 @@ const animeSchema = new mongoose.Schema({
     type: String,
     required: false,
   },
+  nsfwFolder: {
+    type: Boolean,
+    required: true,
+    default: false,
+  },
 
 });
 
