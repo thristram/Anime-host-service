@@ -27,7 +27,7 @@ router.post('/scan', async (req, res) => {
         const fileManager = new FileManager();
         fileManager.sourcePath = sourcePath;
 
-        const videos = await fileManager.listVideoFiles(sourcePath);
+        const videos = await fileManager.getPreferredFileNameFromPath(sourcePath);
 
         res.json({
             success: true,
