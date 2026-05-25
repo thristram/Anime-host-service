@@ -94,6 +94,10 @@ const animeSchema = new mongoose.Schema({
     type: String,
     required: false,
   },
+  preferredFolderPath: {
+    type: String,
+    required: false,
+  },
 
 });
 
