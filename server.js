@@ -15,6 +15,7 @@ import animeRoutes from './routes/anime.js';
 import userRoutes from './routes/users.js';
 import episodeRoutes from './routes/episodes.js';
 import collectionRoutes from './routes/collection.js';
+import downloadsRoutes from './routes/downloads.js';
 import sslRoutes from './routes/ssl.js';
 
 class Server {
@@ -105,6 +106,7 @@ class Server {
     // API routes
     this.app.use('/api/anime', animeRoutes);
     this.app.use('/api/collection', collectionRoutes);
+    this.app.use('/api/downloads', downloadsRoutes);
     this.app.use('/api/users', userRoutes);
     this.app.use('/api/episodes', episodeRoutes);
     this.app.use('/api/ssl', sslRoutes);
@@ -119,6 +121,7 @@ class Server {
           health: '/health',
           anime: '/api/anime',
           collection: '/api/collection',
+          downloads: '/api/downloads',
           users: '/api/users',
           episodes: '/api/episodes',
           ssl: '/api/ssl'

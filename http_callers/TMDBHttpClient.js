@@ -1,4 +1,5 @@
 import axios from "axios";
+import keywordHelper from '../lib/helpers/keywordHelper.js';
 
 const TMDB_API_BASE = "https://api.themoviedb.org/3";
 const TMDB_READ_ACCESS_TOKEN =
@@ -49,12 +50,63 @@ class TMDBHttpClient {
       }
 
       const id = results[0]?.id;
-      return typeof id === "number" ? id : -1;
+      const firstAirDate = results[0]?.first_air_date;
+      const originalName = results[0]?.original_name;
+      return {
+        tmdbId: typeof id === "number" ? id : -1, 
+        tmdbStartYear: firstAirDate ? new Date(firstAirDate).getFullYear() : 0,
+        tmdbOriginalName: originalName ? keywordHelper.removeSpecialCharacters(originalName) : ""
+      };    
     } catch (err) {
       console.error("getTMDBIdByAnimeName failed:", err.message);
       return null;
     }
   }
+
+ /**
+   * Search TMDB TV by name. Returns the numeric id only when there is exactly one match; otherwise null.
+   */
+ async getTMDBInfoByTMDBId(tmdbId) {
+    if (!tmdbId ) {
+      return null;
+    }
+
+    console.log("External API Call: getTMDBInfoByTMDBId", tmdbId);
+
+    if (!this.token) {
+      console.warn("TMDB access token missing; set TMDB_ACCESS_TOKEN or TMDB_API_KEY");
+      return null;
+    }
+
+    try {
+      const response = await this.axios.get(`/tv/${tmdbId}`, {
+        params: {
+          language: "en-US",
+
+        },
+        validateStatus: (status) => status === 200,
+      });
+
+      const results = response.data;
+      
+
+
+      const id = results?.id;
+      const firstAirDate = results?.first_air_date;
+      const originalName = results?.original_name;
+      let tmdbInfo = {
+        tmdbId: typeof id === "number" ? id : -1, 
+        tmdbStartYear: firstAirDate ? new Date(firstAirDate).getFullYear() : 0,
+        tmdbOriginalName: originalName ? keywordHelper.removeSpecialCharacters(originalName) : ""
+      };    
+      console.log('tmdbInfo', tmdbInfo);
+      return tmdbInfo;
+    } catch (err) {
+      console.error("getTMDBInfoByTMDBId failed:", err.message);
+      return null;
+    }
+  }
+
 
   parseResponse(response) {
     if (response.status === 200) {

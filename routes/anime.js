@@ -302,5 +302,25 @@ router.delete('/:id', async (req, res) => {
     });
   }
 });
-
+router.post('/:id/update', async (req, res) => {
+  try {
+    const { tmdbId, tmdbSeasonId, searchQuery } = req.body;
+    const { id } = req.params;
+    const animeManager = new AnimeManager();
+    console.log('Updating anime TMDB info for id:', id, tmdbId, tmdbSeasonId, searchQuery);
+    
+    let anime = await animeManager.updateAnime(id, {tmdbId, tmdbSeasonId}, searchQuery);
+    res.json({
+      success: true,
+      message: 'Success',
+      data: anime.toJSON()
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Failed to update anime',
+      error: error.message
+    });
+  }
+});
 export default router;

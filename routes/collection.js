@@ -1,6 +1,9 @@
+// Path /api/collection
+
 import express from 'express';
 import AnimeManager from '../lib/data_manager/AnimeManager.js';
 import CustomerCollectionManager from '../lib/data_manager/CustomerCollectionManager.js';
+import TorrentManager from '../lib/data_manager/TorrentManager.js';
 const router = express.Router();
 
 router.post('/bulk/add', async (req, res) => {
@@ -146,6 +149,18 @@ router.post('/anime/localized/add', async (req, res) => {
             message: 'Collection updated successfully',
             data: anime.toJSON()
         });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Failed to update collection',
+            error: error.message
+        });
+    }
+});
+
+router.get('/torrent/add', async (req, res) => {
+    try {
+        res.json(await TorrentManager.listTask());
     } catch (error) {
         res.status(500).json({
             success: false,

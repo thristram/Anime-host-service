@@ -74,6 +74,26 @@ const animeSchema = new mongoose.Schema({
     required: true,
     default: {}
   },
+  tmdbSeasonId: {
+    type: Number,
+    required: false,
+  },
+  tmdbStartYear: {
+    type: Number,
+    required: false,
+  },
+  tmdbOriginalName: {
+    type: String,
+    required: false,
+  },
+  tmdbEpisodeOffset: {
+    type: Number,
+    required: false,
+  },
+  preferredFileName: {
+    type: String,
+    required: false,
+  },
 
 });
 
