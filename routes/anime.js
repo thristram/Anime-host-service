@@ -304,12 +304,12 @@ router.delete('/:id', async (req, res) => {
 });
 router.post('/:id/update', async (req, res) => {
   try {
-    const { tmdbId, tmdbSeasonId, searchQuery } = req.body;
+    const { tmdbId, tmdbSeasonId, preferredFileName, searchQuery } = req.body;
     const { id } = req.params;
     const animeManager = new AnimeManager();
     console.log('Updating anime TMDB info for id:', id, tmdbId, tmdbSeasonId, searchQuery);
     
-    let anime = await animeManager.updateAnime(id, {tmdbId, tmdbSeasonId}, searchQuery);
+    let anime = await animeManager.updateAnime(id, {tmdbId, tmdbSeasonId, preferredFileName}, searchQuery);
     res.json({
       success: true,
       message: 'Success',
@@ -319,6 +319,24 @@ router.post('/:id/update', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to update anime',
+      error: error.message
+    });
+  }
+});
+
+router.get('/:id/searchkeywords', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const fileKeywords = await new AnimeManager().getAnimeFileKeywordsById(id);
+    res.json({
+      success: true,
+      message: 'Success',
+      data: fileKeywords
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve file keywords',
       error: error.message
     });
   }
