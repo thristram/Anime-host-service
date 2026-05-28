@@ -20,6 +20,9 @@ router.post('/scan', async (req, res) => {
         const storagePath = req.body.storagePath || '';
         const archivePath = req.body.archivePath || '';
         const storageNSFWPath = req.body.storageNSFWPath || "";
+        const remoteTempPath = req.body.remoteTempPath || "";
+        const archiveTempPath = req.body.archiveTempPath || "";
+        const remoteIncomingPath = req.body.remoteIncomingPath || "";
 
         if (!sourcePath) {
             return res.status(400).json({
@@ -28,7 +31,7 @@ router.post('/scan', async (req, res) => {
             });
         }
 
-        const fileManager = new FileManager(sourcePath, remotePath, storagePath, archivePath, storageNSFWPath);
+        const fileManager = new FileManager({sourcePath, remotePath, storagePath, archivePath, storageNSFWPath, remoteIncomingPath, remoteTempPath, archiveTempPath});
 
         const videos = await fileManager.getPreferredFileNameFromPath(sourcePath);
 
