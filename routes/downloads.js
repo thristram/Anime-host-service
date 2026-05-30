@@ -2,6 +2,7 @@
 
 import express from 'express';
 import FileManager from '../lib/data_manager/FileManager.js';
+import uniqueIdHelper from '../lib/helpers/uniqueIdHelper.js';
 
 const router = express.Router();
 
@@ -31,8 +32,17 @@ router.post('/scan', async (req, res) => {
             });
         }
 
-        const fileManager = new FileManager({sourcePath, remotePath, storagePath, archivePath, storageNSFWPath, remoteIncomingPath, remoteTempPath, archiveTempPath});
-
+        const fileManager = new FileManager({
+            sourcePath, 
+            remotePath, 
+            storagePath, 
+            archivePath, 
+            storageNSFWPath, 
+            remoteIncomingPath, 
+            remoteTempPath, 
+            archiveTempPath
+        });
+        fileManager.initForIcomingAnime();
         const videos = await fileManager.getPreferredFileNameFromPath(sourcePath);
 
         res.json({
@@ -45,6 +55,37 @@ router.post('/scan', async (req, res) => {
         res.status(500).json({
             success: false,
             message: 'Failed to list downloads',
+            error: error.message,
+        });
+    }
+});
+
+router.post('/path/validate', async (req, res) => {
+    try {
+        if(!req.body.pathList || !Array.isArray([req.body.pathList])){
+            console.error('pathList is required and must be an Array. Current value: ');
+            console.error(req.body.pathList);
+            return res.status(400).json({
+                success: false,
+                message: 'pathList is required and must be an Array. Current value: ' + JSON.stringify(req.body.pathList),
+            });
+        }
+        let pathList = {};
+        for(let path of req.body.pathList){
+            let pathKey = uniqueIdHelper.generateKeyFromString(path);
+            pathList[pathKey] = path;
+        }
+        const fileManager = new FileManager(pathList);
+        const pathExist = await fileManager.validatePathList();
+        res.json({
+            success: true,
+            message: 'Success',
+            data: {pathList: pathExist},
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Failed to validate path',
             error: error.message,
         });
     }
