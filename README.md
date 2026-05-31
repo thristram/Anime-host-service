@@ -43,6 +43,12 @@ npm start
 - `/api/users` - User management endpoints
 - `/api/episodes` - Episode management endpoints
 
+## Start rclone service
+```bash
+rclone rcd --rc-allow-origin="http://localhost:3001" --rc-no-auth
+```
+
+
 ## HTTPS Setup
 
 1. Place your SSL certificates in the `certs/` directory
