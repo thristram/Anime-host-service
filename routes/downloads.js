@@ -3,6 +3,7 @@
 import express from 'express';
 import FileManager from '../lib/data_manager/FileManager.js';
 import uniqueIdHelper from '../lib/helpers/uniqueIdHelper.js';
+import { FILE_MANAGER_TYPE } from '../lib/enum.js';
 
 const router = express.Router();
 
@@ -32,7 +33,7 @@ router.post('/scan', async (req, res) => {
             });
         }
 
-        const fileManager = new FileManager({
+        const fileManager = new FileManager(FILE_MANAGER_TYPE.NEW_ANIME, {
             sourcePath, 
             remotePath, 
             storagePath, 
@@ -70,12 +71,12 @@ router.post('/path/validate', async (req, res) => {
                 message: 'pathList is required and must be an Array. Current value: ' + JSON.stringify(req.body.pathList),
             });
         }
-        let pathList = {};
+        let pathConfig = {};
         for(let path of req.body.pathList){
             let pathKey = uniqueIdHelper.generateKeyFromString(path);
-            pathList[pathKey] = path;
+            pathConfig[pathKey] = path;
         }
-        const fileManager = new FileManager(pathList);
+        const fileManager = new FileManager(FILE_MANAGER_TYPE.CHECK, pathConfig);
         const pathExist = await fileManager.validatePathList();
         res.json({
             success: true,
