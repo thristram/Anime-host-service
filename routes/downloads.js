@@ -7,6 +7,28 @@ import { FILE_MANAGER_TYPE } from '../lib/enum.js';
 
 const router = express.Router();
 
+router.get('/scan/latest', async (req, res) => {
+    try {
+        const type = req.query.type || FILE_MANAGER_TYPE.NEW_ANIME;
+        const fileManager = new FileManager(type);
+        await fileManager.initFromLatestFileManagerWithType(type);
+
+        const fileScan = fileManager.fileScan;
+        const status = await fileManager.getScanStatus();
+        res.json({
+            success: true,
+            message: 'Success',
+            data: status,
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Failed to get scan status',
+            error: error.message,
+        });
+    }
+});
 router.post('/scan', async (req, res) => {
     try {
         // const customerId = req.headers['customer-id'];
@@ -33,7 +55,7 @@ router.post('/scan', async (req, res) => {
             });
         }
 
-        const fileManager = new FileManager(FILE_MANAGER_TYPE.NEW_ANIME, {
+        const fileManager = new FileManager(FILE_MANAGER_TYPE.NEW_ANIME, sourcePath, {
             sourcePath, 
             remotePath, 
             storagePath, 
@@ -44,7 +66,8 @@ router.post('/scan', async (req, res) => {
             archiveTempPath
         });
         fileManager.initForIcomingAnime();
-        const videos = await fileManager.getPreferredFileNameFromPath(sourcePath);
+        await fileManager.listVideoFiles();
+        const videos = await fileManager.getPreferredFileNameFromPath();
 
         res.json({
             success: true,

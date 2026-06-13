@@ -21,6 +21,11 @@ const animeScanSchema = new mongoose.Schema({
     required: false,
     default: {},
   },
+  dirPath: {
+    type: String,
+    required: false,
+    default: "",
+  },
   status: {
     type: Number,
     required: false,
