@@ -2,6 +2,7 @@
 
 import express from 'express';
 import FileManager from '../lib/data_manager/FileManager.js';
+import TorrentManager from '../lib/data_manager/TorrentManager.js';
 import uniqueIdHelper from '../lib/helpers/uniqueIdHelper.js';
 import { FILE_MANAGER_TYPE } from '../lib/enum.js';
 
@@ -25,6 +26,23 @@ router.get('/scan/latest', async (req, res) => {
         res.status(500).json({
             success: false,
             message: 'Failed to get scan status',
+            error: error.message,
+        });
+    }
+});
+router.get('/torrent/mikanani', async (req, res) => {
+    try {
+        const torrentManager = new TorrentManager();
+        
+        res.json({
+            success: true,
+            message: 'Success',
+            data: {files: await torrentManager.getFileListFromMikananiRSS()},
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Failed to get torrent scan status',
             error: error.message,
         });
     }
