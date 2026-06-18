@@ -42,7 +42,21 @@ router.post('/status/bulk', async (req, res) => {
             ...item,
             customerId: customerId,
         }));
-        let result = await new CustomerCollectionManager().updateCustomerCollection(updateData);
+
+        let result = {}
+        if(updateData.length > 1){
+            result = await new CustomerCollectionManager().updateCustomerCollection(updateData);
+        }   else {
+            result = await new CustomerCollectionManager().updateCustomerCollectionItem({
+                contentType: updateData[0].contentType,
+                contentId: updateData[0].contentId,
+                refId: updateData[0].refId,
+                customerId: customerId,
+                statusType: updateData[0].statusType,
+                status: updateData[0].status,
+                context: updateData[0].context,
+            });
+        }
         // TODO: Implement anime creation logic
         res.status(201).json({
             success: result,
