@@ -30,8 +30,9 @@ router.get('/scan/latest', async (req, res) => {
         });
     }
 });
-router.get('/torrent/mikanani', async (req, res) => {
+router.post('/torrent/mikanani', async (req, res) => {
     try {
+        let rssUrl = req.body.rssUrl || '';
         const torrentManager = new TorrentManager();
         
         res.json({

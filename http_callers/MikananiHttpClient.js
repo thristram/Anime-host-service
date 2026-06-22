@@ -8,8 +8,8 @@ class MikananiHttpClient {
         this.apiUrl = MIKANANI_API_URL;
     }
 
-    async getRSS(){
-        const response = await axios.get(`${this.apiUrl}/MyBangumi?token=${MIKANANI_RSS_TOKEN}`);
+    async getRSS(mikananiRssUrl){
+        const response = await axios.get(mikananiRssUrl);
         return this.parseResponse(response);
     }
     
