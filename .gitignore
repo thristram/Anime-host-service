@@ -11,6 +11,10 @@ tmp/
 .cache/
 coverage/
 
+# Large local import dumps (never commit)
+import/
+imports/
+
 # Environment & secrets
 .env
 .env.*
