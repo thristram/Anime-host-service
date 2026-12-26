@@ -7,7 +7,7 @@ const animeFileKeywordsSchema = new mongoose.Schema({
     index: true,
   },
   animeId: {
-    type: Number,
+    type: String,
     required: true,
     index: true,
   },

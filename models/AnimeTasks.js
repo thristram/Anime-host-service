@@ -56,7 +56,7 @@ const animeTasksSchema = new mongoose.Schema({
     required: false,
   },
   animeId: {
-    type: Number,
+    type: String,
     required: false,
     index: true,
   },
@@ -70,7 +70,7 @@ const animeTasksSchema = new mongoose.Schema({
     required: false,
   },
   episodeId: {
-    type: Number,
+    type: String,
     required: false,
     index: true,
   },

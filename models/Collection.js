@@ -1,20 +1,19 @@
 import mongoose from 'mongoose';
 
-const animeSchema = new mongoose.Schema({
-
+const collectionSchema = new mongoose.Schema({
   contentType: {
     type: Number,
     required: true,
-    enum: [1, 2, 3, 4, 6, 7], // 1表示漫画，2表示动画，3表示音乐，4表示游戏，6表示三次元, 7表示epsoides
+    enum: [1, 2, 3, 4, 6, 7], // 2 = subject (aks_subj_*), 7 = episode (aks_ep_*)
     index: true,
   },
   contentId: {
-    type: Number,
+    type: String,
     required: true,
     index: true,
   },
   refId: {
-    type: Number,
+    type: String,
     required: true,
     index: true,
   },
@@ -40,10 +39,8 @@ const animeSchema = new mongoose.Schema({
     type: Date,
     required: false,
   },
-  
 });
 
-// Indexes for better performance
-animeSchema.index({ title: 'text'});
+collectionSchema.index({ customerId: 1, contentType: 1, contentId: 1, refId: 1, statusType: 1 });
 
-export default mongoose.model('Collection', animeSchema, 'anime_collection_status');
+export default mongoose.model('Collection', collectionSchema, 'anime_collection_status');

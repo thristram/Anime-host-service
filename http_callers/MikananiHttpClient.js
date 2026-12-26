@@ -1,7 +1,6 @@
 import axios from "axios";
 
 const MIKANANI_API_URL = "https://mikanani.me/RSS";
-const MIKANANI_RSS_TOKEN = "1fLKubYSJC1sjoDS1ZHzbXQOFy23wBjIYsvN4cuhOIU%3d";
 
 class MikananiHttpClient {
     constructor() {
@@ -9,10 +8,12 @@ class MikananiHttpClient {
     }
 
     async getRSS(mikananiRssUrl){
+        if (!mikananiRssUrl) {
+            throw new Error("MIKANANI_RSS_URL is not configured");
+        }
         const response = await axios.get(mikananiRssUrl);
         return this.parseResponse(response);
     }
-    
 
     parseResponse(response){
         if(response.status === 200){
