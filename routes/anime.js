@@ -80,6 +80,26 @@ router.get('/bulk/:ids', async (req, res) => {
   }
 });
 
+// GET /api/anime/keywords - List all filename matching keywords sorted longest-first
+router.get('/keywords', async (req, res) => {
+  try {
+    const keywords = await new AnimeManager().getAllAnimeFileKeywords();
+    res.json({
+      success: true,
+      message: 'Success',
+      count: keywords.length,
+      data: keywords,
+    });
+  } catch (error) {
+    console.error('Error retrieving all file keywords:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve file keywords',
+      error: error.message,
+    });
+  }
+});
+
 // GET /api/anime/:id - Get specific anime by AKS Subject ID
 router.get('/:id', async (req, res) => {
   try {
