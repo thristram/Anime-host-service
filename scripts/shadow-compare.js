@@ -42,7 +42,7 @@ function parseArgs(argv) {
   const args = {
     aksUrl: process.env.AKS_BASE_URL || 'http://127.0.0.1:4320',
     aksToken: process.env.AKS_AUTH_TOKEN || '',
-    mongoUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/anime_host',
+    mongoUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/anime_data',
     limit: 0,
     out: '',
   };

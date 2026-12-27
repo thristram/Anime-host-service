@@ -29,7 +29,7 @@ function parseArgs(argv) {
     backupDir: '',
     aksUrl: process.env.AKS_BASE_URL || 'http://127.0.0.1:4320',
     aksToken: process.env.AKS_AUTH_TOKEN || '',
-    mongoUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/anime_host',
+    mongoUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/anime_data',
     apply: false,
     dryRun: true,
   };
@@ -294,8 +294,22 @@ export async function runMigration(db, aksClient, { apply = false } = {}) {
       throw new Error(`Aborting DB rewrite: ${report.mappingErrors.length} AKS mapping pins failed`);
     }
 
-    await db.collection('anime_info').deleteMany({});
-    if (newAnimeDocs.length > 0) await db.collection('anime_info').insertMany(newAnimeDocs);
+    // Drop legacy unique `id_1` index on anime_info so AKS-only documents (keyed by aksSubjectId) insert cleanly.
+    const animeCol = db.collection('anime_info');
+    if (typeof animeCol.indexes === 'function' && typeof animeCol.dropIndex === 'function') {
+      const existingIndexes = await animeCol.indexes().catch(() => []);
+      for (const idx of existingIndexes) {
+        if (idx.name === 'id_1' || idx.name === 'bgmId_1' || idx.name === 'title_text') {
+          await animeCol.dropIndex(idx.name).catch(() => {});
+        }
+      }
+    }
+
+    await animeCol.deleteMany({});
+    if (newAnimeDocs.length > 0) await animeCol.insertMany(newAnimeDocs);
+    if (typeof animeCol.createIndex === 'function') {
+      await animeCol.createIndex({ aksSubjectId: 1 }, { unique: true, name: 'aksSubjectId_1' });
+    }
 
     await db.collection('anime_collection_status').deleteMany({});
     if (newCollectionDocs.length > 0) await db.collection('anime_collection_status').insertMany(newCollectionDocs);
