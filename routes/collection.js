@@ -1,10 +1,9 @@
 // Path /api/collection
 
 import express from 'express';
-import AnimeManager from '../lib/data_manager/AnimeManager.js';
+import AnimePreferenceManager from '../lib/data_manager/AnimePreferenceManager.js';
 import CustomerCollectionManager from '../lib/data_manager/CustomerCollectionManager.js';
 import TorrentManager from '../lib/data_manager/TorrentManager.js';
-import aksHttpClient from '../http_callers/AKSHttpClient.js';
 
 const router = express.Router();
 
@@ -107,34 +106,21 @@ async function handleAddAnime(req, res) {
       return res.status(400).json({ success: false, message: 'aksSubjectId is required' });
     }
 
-    const animeManager = new AnimeManager();
-    const anime = await animeManager.getAnimeById(aksSubjectId);
-    if (!anime) {
-      return res.status(404).json({ success: false, message: `Anime not found in AKS: ${aksSubjectId}` });
-    }
+    const preferredSubtitle = body.preferredSubtitle !== undefined
+      ? body.preferredSubtitle
+      : body.subtitle;
 
-    if (body.mikananiId) {
-      const mappingResp = await aksHttpClient.upsertMapping(anime.aksSubjectId, {
-        provider: 'mikanani',
-        entityType: 'bangumi',
-        externalId: String(body.mikananiId).trim(),
-        status: 'MANUAL_PINNED',
-      });
-      if (mappingResp?.data?.externalRefs) {
-        anime.applyExternalRefs(mappingResp.data.externalRefs);
-      }
-    }
-
-    await animeManager.ensureLocalPrefRecord(anime.aksSubjectId);
+    const preference = await new AnimePreferenceManager().ensurePreferenceRecord(aksSubjectId, {
+      preferredSubtitle,
+    });
     await new CustomerCollectionManager().collectAnime(Number(customerId), {
-      animeId: anime.aksSubjectId,
-      subtitle: body.subtitle,
+      animeId: aksSubjectId,
     });
 
     res.status(201).json({
       success: true,
       message: 'Collection updated successfully',
-      data: anime.toJSON(),
+      data: { aksSubjectId, preference },
     });
   } catch (error) {
     res.status(500).json({

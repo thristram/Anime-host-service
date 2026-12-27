@@ -12,6 +12,8 @@ import axios from 'axios';
 import { AKSHttpClient } from '../http_callers/AKSHttpClient.js';
 import AnimeManager from '../lib/data_manager/AnimeManager.js';
 import Anime from '../models/Anime.js';
+import AnimePreference from '../models/AnimePreference.js';
+import AnimeFileKeywords from '../models/AnimeFileKeywords.js';
 import AnimeData from '../lib/data_models/AnimeData.js';
 import AnimeFile from '../lib/data_models/AnimeFile.js';
 import animeRoutes from '../routes/anime.js';
@@ -256,40 +258,56 @@ test('shadow mode diff against real compiled Rust AKS binary', async () => {
     assert.equal(file.toJSON().animeId, s2AksId);
     assert.equal(file.toJSON().episodeId, matchedEp.id);
 
-    // 7. End-to-end Express route shadow checks over HTTP against the real spawned Rust AKS binary
-    const defaultAksClient = (await import('../http_callers/AKSHttpClient.js')).default;
-    const prevBaseUrl = defaultAksClient.axios.defaults.baseURL;
-    defaultAksClient.axios.defaults.baseURL = aksUrl;
+    // 7. Verify pure MongoDB anime_preferences Express routes (zero AKS proxy dependency)
+    const origPrefFind = AnimePreference.find;
+    const origPrefFindOne = AnimePreference.findOne;
+    const origKwFind = AnimeFileKeywords.find;
+    const prefDocWithSub = {
+      aksSubjectId: s2AksId,
+      preferredFileName: 'JJK',
+      preferredFolderPath: '/anime/jjk/s2',
+      nsfwFolder: false,
+      preferredSubtitle: 'LoliHouse',
+    };
+    const kwDocs = [
+      { keyword: 'Jujutsu', animeId: s2AksId, offset: 0, isPreferred: false },
+      { keyword: 'Jujutsu Kaisen S2', animeId: s2AksId, offset: 0, isPreferred: true },
+    ];
+    AnimePreference.find = () => ({ select: () => ({ lean: async () => [prefDocWithSub] }) });
+    AnimePreference.findOne = () => ({ select: () => ({ lean: async () => prefDocWithSub }) });
+    AnimeFileKeywords.find = () => ({ select: () => ({ lean: async () => kwDocs }) });
     try {
       const app = express();
+      app.use(express.json());
       app.use('/api/anime', animeRoutes);
       hostServer = await new Promise((resolve) => {
         const s = app.listen(0, '127.0.0.1', () => resolve(s));
       });
       const hostBase = `http://127.0.0.1:${hostServer.address().port}`;
 
-      const searchRes = await axios.get(`${hostBase}/api/anime/search`, { params: { q: '咒术' } });
-      assert.equal(searchRes.data.success, true);
-      assert.ok(searchRes.data.count >= 2);
+      // Removed AKS proxy routes must return 404
+      const removedRes = await axios.get(`${hostBase}/api/anime/search`, {
+        params: { q: '咒术' },
+        validateStatus: () => true,
+      });
+      assert.equal(removedRes.status, 404);
 
-      const bulkRes = await axios.get(`${hostBase}/api/anime/bulk/${encodeURIComponent(s2AksId)}`);
-      assert.equal(bulkRes.data.success, true);
-      assert.equal(bulkRes.data.count, 1);
-      assert.equal(compareLegacyAndNewAnime(legacyExpected, bulkRes.data.data[0]).exactMatch, true);
+      const bulkPrefRes = await axios.post(`${hostBase}/api/anime/preferences/bulk`, { ids: [s2AksId] });
+      assert.equal(bulkPrefRes.data.success, true);
+      assert.equal(bulkPrefRes.data.count, 1);
+      assert.equal(bulkPrefRes.data.data[0].preferredSubtitle, 'LoliHouse');
 
-      const singleRes = await axios.get(`${hostBase}/api/anime/${encodeURIComponent(s2AksId)}`);
-      assert.equal(singleRes.data.success, true);
-      assert.equal(compareLegacyAndNewAnime(legacyExpected, singleRes.data.data).exactMatch, true);
+      const singlePrefRes = await axios.get(`${hostBase}/api/anime/${encodeURIComponent(s2AksId)}/preferences`);
+      assert.equal(singlePrefRes.data.success, true);
+      assert.equal(singlePrefRes.data.data.preferredFolderPath, '/anime/jjk/s2');
 
-      const epsRes = await axios.get(`${hostBase}/api/anime/${encodeURIComponent(s2AksId)}/episodes`);
-      assert.equal(epsRes.data.success, true);
-      assert.equal(epsRes.data.count, 3);
-      assert.equal(epsRes.data.data[0].duration, '24:00');
-      assert.equal(epsRes.data.data[0].durationSec, 1440);
-      assert.equal(epsRes.data.data[0].type, 0);
-      assert.equal(epsRes.data.data[0].localizedName, '怀玉');
+      const kwRes = await axios.get(`${hostBase}/api/anime/keywords`);
+      assert.equal(kwRes.data.success, true);
+      assert.equal(kwRes.data.data[0].keyword, 'Jujutsu Kaisen S2');
     } finally {
-      defaultAksClient.axios.defaults.baseURL = prevBaseUrl;
+      AnimePreference.find = origPrefFind;
+      AnimePreference.findOne = origPrefFindOne;
+      AnimeFileKeywords.find = origKwFind;
     }
   } finally {
     Anime.find = origFind;
