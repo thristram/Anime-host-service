@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { createOidcAuthMiddleware, deriveStableCustomerId } from '../middleware/oidcAuth.js';
+import { createOidcAuthMiddleware, generateCustomerId, parseIssuers } from '../middleware/oidcAuth.js';
 import { customerIdQuery, normalizeStoredCustomerId } from '../lib/data_manager/CustomerCollectionManager.js';
 
 function makeMockIdentityLinkModel() {
@@ -12,7 +12,7 @@ function makeMockIdentityLinkModel() {
     findOne(filter) {
       return {
         async lean() {
-          return rows.find((r) => r.issuer === filter.issuer && r.subject === filter.subject) || null;
+          return rows.find((r) => Object.entries(filter).every(([k, v]) => r[k] === v)) || null;
         },
       };
     },
@@ -53,9 +53,9 @@ function invokeMiddleware(mw, headers = {}) {
   });
 }
 
-test('oidcAuth verifies JWTs via discovery/JWKS, maps bootstrap & new identity links, and rejects bad tokens', async () => {
+async function startMockOidcServer(kid) {
   const { publicKey, privateKey } = await generateKeyPair('EdDSA');
-  const publicJwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'EdDSA', use: 'sig' };
+  const publicJwk = { ...(await exportJWK(publicKey)), kid, alg: 'EdDSA', use: 'sig' };
 
   let issuer = '';
   const server = http.createServer((req, res) => {
@@ -73,15 +73,38 @@ test('oidcAuth verifies JWTs via discovery/JWKS, maps bootstrap & new identity l
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   issuer = `http://127.0.0.1:${server.address().port}`;
+  return { server, issuer, privateKey, kid };
+}
+
+test('generateCustomerId returns unique random usr_<24-hex> IDs', () => {
+  const id1 = generateCustomerId();
+  const id2 = generateCustomerId();
+  assert.match(id1, /^usr_[0-9a-f]{24}$/);
+  assert.match(id2, /^usr_[0-9a-f]{24}$/);
+  assert.notEqual(id1, id2);
+});
+
+test('parseIssuers normalizes and deduplicates comma-separated issuers', () => {
+  assert.deepEqual(
+    parseIssuers(' https://a.example.com/api/auth/ , https://b.example.com , https://a.example.com/api/auth '),
+    ['https://a.example.com/api/auth', 'https://b.example.com']
+  );
+});
+
+test('oidcAuth supports multi-issuer JWKS, bootstrap links, verified-email migration, and rejects untrusted issuers', async () => {
+  const idp1 = await startMockOidcServer('k1');
+  const idp2 = await startMockOidcServer('k2');
+  const idp3 = await startMockOidcServer('k3');
 
   try {
     const model = makeMockIdentityLinkModel();
     const mw = createOidcAuthMiddleware({
       env: {
         NODE_ENV: 'production',
-        OIDC_ISSUER: issuer,
+        OIDC_ISSUER: `${idp1.issuer},${idp2.issuer}`,
         OIDC_AUDIENCE: 'ahs-api',
-        OIDC_BOOTSTRAP_LINKS: 'legacy-owner-sub=60000215',
+        OIDC_BOOTSTRAP_LINKS: `${idp1.issuer}|legacy-owner-sub=usr_legacyowner000000000001`,
+        OIDC_LINK_BY_VERIFIED_EMAIL: 'true',
       },
       identityLinkModel: model,
     });
@@ -91,61 +114,77 @@ test('oidcAuth verifies JWTs via discovery/JWKS, maps bootstrap & new identity l
     assert.equal(noTok.nextCalled, false);
     assert.equal(noTok.res.statusCode, 401);
 
-    // Bootstrap owner token -> maps to existing numeric customerId "60000215"
-    const ownerJwt = await new SignJWT({ email: 'owner@example.com', name: 'Owner' })
-      .setProtectedHeader({ alg: 'EdDSA', kid: 'k1' })
-      .setIssuer(issuer)
+    // Bootstrap owner token on IdP 1 -> maps to explicit customerId
+    const ownerJwt = await new SignJWT({ email: 'Owner@Example.com', email_verified: true, name: 'Owner' })
+      .setProtectedHeader({ alg: 'EdDSA', kid: idp1.kid })
+      .setIssuer(idp1.issuer)
       .setAudience('ahs-api')
       .setSubject('legacy-owner-sub')
       .setExpirationTime('5m')
-      .sign(privateKey);
+      .sign(idp1.privateKey);
     const ownerRes = await invokeMiddleware(mw, { authorization: `Bearer ${ownerJwt}` });
     assert.equal(ownerRes.nextCalled, true);
-    assert.equal(ownerRes.req.customerId, '60000215');
+    assert.equal(ownerRes.req.customerId, 'usr_legacyowner000000000001');
     assert.equal(ownerRes.req.auth.mode, 'oidc');
-    assert.equal(model.rows.length, 1);
+    assert.equal(model.rows[0].email, 'owner@example.com');
 
-    // New user token -> auto-generates stable usr_* customerId
-    const userJwt = await new SignJWT({ email: 'u@example.com', name: 'User' })
-      .setProtectedHeader({ alg: 'EdDSA', kid: 'k1' })
-      .setIssuer(issuer)
+    // Same user logs in via IdP 2 with email_verified=true -> reuses exact customerId
+    const ownerIdp2Jwt = await new SignJWT({ email: 'owner@example.com', email_verified: true, name: 'Owner New' })
+      .setProtectedHeader({ alg: 'EdDSA', kid: idp2.kid })
+      .setIssuer(idp2.issuer)
       .setAudience('ahs-api')
-      .setSubject('new-user-sub')
+      .setSubject('new-provider-owner-sub')
       .setExpirationTime('5m')
-      .sign(privateKey);
-    const userRes = await invokeMiddleware(mw, { authorization: `Bearer ${userJwt}` });
-    assert.equal(userRes.nextCalled, true);
-    assert.equal(userRes.req.customerId, deriveStableCustomerId(issuer, 'new-user-sub'));
-    assert.ok(userRes.req.customerId.startsWith('usr_'));
+      .sign(idp2.privateKey);
+    const ownerIdp2Res = await invokeMiddleware(mw, { authorization: `Bearer ${ownerIdp2Jwt}` });
+    assert.equal(ownerIdp2Res.nextCalled, true);
+    assert.equal(ownerIdp2Res.req.customerId, 'usr_legacyowner000000000001');
+    assert.equal(model.rows.length, 2);
 
-    // Wrong issuer & expired token -> 401
-    const badIss = await new SignJWT({})
-      .setProtectedHeader({ alg: 'EdDSA', kid: 'k1' })
-      .setIssuer('https://wrong.example.com')
+    // Unverified matching email on IdP 2 -> MUST NOT hijack existing customerId
+    const unverifiedJwt = await new SignJWT({ email: 'owner@example.com', email_verified: false, name: 'Spoof' })
+      .setProtectedHeader({ alg: 'EdDSA', kid: idp2.kid })
+      .setIssuer(idp2.issuer)
       .setAudience('ahs-api')
-      .setSubject('legacy-owner-sub')
+      .setSubject('spoof-sub')
       .setExpirationTime('5m')
-      .sign(privateKey);
-    const badIssRes = await invokeMiddleware(mw, { authorization: `Bearer ${badIss}` });
-    assert.equal(badIssRes.res.statusCode, 401);
+      .sign(idp2.privateKey);
+    const unverifiedRes = await invokeMiddleware(mw, { authorization: `Bearer ${unverifiedJwt}` });
+    assert.equal(unverifiedRes.nextCalled, true);
+    assert.match(unverifiedRes.req.customerId, /^usr_[0-9a-f]{24}$/);
+    assert.notEqual(unverifiedRes.req.customerId, 'usr_legacyowner000000000001');
 
+    // Untrusted 3rd issuer -> 401
+    const untrustedJwt = await new SignJWT({ email: 'owner@example.com', email_verified: true })
+      .setProtectedHeader({ alg: 'EdDSA', kid: idp3.kid })
+      .setIssuer(idp3.issuer)
+      .setAudience('ahs-api')
+      .setSubject('sub-3')
+      .setExpirationTime('5m')
+      .sign(idp3.privateKey);
+    const untrustedRes = await invokeMiddleware(mw, { authorization: `Bearer ${untrustedJwt}` });
+    assert.equal(untrustedRes.res.statusCode, 401);
+
+    // Expired token -> 401
     const expired = await new SignJWT({})
-      .setProtectedHeader({ alg: 'EdDSA', kid: 'k1' })
-      .setIssuer(issuer)
+      .setProtectedHeader({ alg: 'EdDSA', kid: idp1.kid })
+      .setIssuer(idp1.issuer)
       .setAudience('ahs-api')
       .setSubject('legacy-owner-sub')
       .setExpirationTime(Math.floor(Date.now() / 1000) - 60)
-      .sign(privateKey);
+      .sign(idp1.privateKey);
     const expiredRes = await invokeMiddleware(mw, { authorization: `Bearer ${expired}` });
     assert.equal(expiredRes.res.statusCode, 401);
 
-    // Numeric legacy customerId helper compatibility
+    // Helper compatibility
     assert.equal(normalizeStoredCustomerId('60000215'), 60000215);
     assert.equal(normalizeStoredCustomerId('usr_abc'), 'usr_abc');
     assert.deepEqual(customerIdQuery('60000215'), { $in: [60000215, '60000215'] });
     assert.equal(customerIdQuery('usr_abc'), 'usr_abc');
   } finally {
-    server.close();
+    idp1.server.close();
+    idp2.server.close();
+    idp3.server.close();
   }
 });
 

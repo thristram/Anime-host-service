@@ -1,11 +1,12 @@
 # Dependencies
 node_modules/
 
-# Build artifacts
+# Build / deploy artifacts
 build/
 dist/
 tmp/
 *.tmp
+.vercel/
 
 # Runtime data & caches
 .cache/
@@ -19,6 +20,7 @@ backups/
 # Environment & secrets
 .env
 .env.*
+!.env.example
 
 # Logs
 *.log
@@ -32,4 +34,3 @@ pnpm-debug.log*
 *.swp
 .idea/
 .vscode/
-

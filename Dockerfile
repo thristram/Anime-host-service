@@ -4,8 +4,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-COPY server.js ./
+COPY app.js server.js ./
 COPY config ./config
+COPY http_callers ./http_callers
 COPY lib ./lib
 COPY middleware ./middleware
 COPY models ./models

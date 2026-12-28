@@ -1,21 +1,24 @@
 {
   "name": "anime-host-service",
   "version": "1.0.0",
-  "description": "REST API service for anime hosting with MongoDB and AKS integration",
+  "description": "Serverless-ready personal state API (collections, preferences, keywords, Mikanani RSS) backed by MongoDB and generic OIDC",
   "type": "module",
   "main": "server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
-    "migrate:aks": "node scripts/migrate-to-aks.js",
     "migrate:preferences": "node scripts/migrate-anime-preferences.js",
-    "shadow:compare": "node scripts/shadow-compare.js",
-    "test": "node --test scripts/migrate-to-aks.test.mjs scripts/migrate-anime-preferences.test.mjs scripts/oidc-auth.test.mjs scripts/shadow-diff.test.mjs"
+    "migrate:customer-id": "node scripts/migrate-customer-id.js",
+    "test": "node --test scripts/oidc-auth.test.mjs scripts/migrate-anime-preferences.test.mjs scripts/migrate-customer-id.test.mjs scripts/app.test.mjs"
   },
   "keywords": [
     "express",
     "mongodb",
-    "rest-api",
+    "vercel",
+    "oidc",
     "anime"
   ],
   "author": "",

@@ -21,6 +21,7 @@ const identityLinkSchema = new mongoose.Schema({
   email: {
     type: String,
     default: '',
+    index: true,
   },
   name: {
     type: String,

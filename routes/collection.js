@@ -3,7 +3,6 @@
 import express from 'express';
 import AnimePreferenceManager from '../lib/data_manager/AnimePreferenceManager.js';
 import CustomerCollectionManager from '../lib/data_manager/CustomerCollectionManager.js';
-import TorrentManager from '../lib/data_manager/TorrentManager.js';
 
 const router = express.Router();
 
@@ -137,14 +136,6 @@ async function handleAddAnime(req, res) {
 
 router.post('/anime/add', handleAddAnime);
 router.post('/anime/localized/add', handleAddAnime);
-
-router.get('/torrent/add', async (req, res) => {
-  try {
-    res.json(await TorrentManager.listTask());
-  } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to update collection', error: error.message });
-  }
-});
 
 router.get('/', async (req, res) => {
   try {

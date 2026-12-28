@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { randomBytes } from 'node:crypto';
+import { createRemoteJWKSet, decodeJwt, jwtVerify } from 'jose';
 import IdentityLink from '../models/IdentityLink.js';
 
 const ALLOWED_ALGS = ['EdDSA', 'RS256', 'ES256'];
@@ -9,8 +9,25 @@ function normalizeIssuer(value) {
 }
 
 /**
+ * Parse comma-separated OIDC issuer URLs into a deduplicated normalized list.
+ */
+export function parseIssuers(raw) {
+  if (!raw || typeof raw !== 'string') return [];
+  const seen = new Set();
+  const out = [];
+  for (const part of raw.split(',')) {
+    const normalized = normalizeIssuer(part);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+/**
  * Parse OIDC_BOOTSTRAP_LINKS: comma-separated `[issuer|]sub=customerId` pairs.
- * Example: `abc-sub=60000215,https://auth.example.com/api/auth|xyz-sub=60000215`
+ * Example: `abc-sub=usr_0123456789abcdef01234567,https://auth.example.com/api/auth|xyz-sub=usr_0123456789abcdef01234567`
  */
 export function parseBootstrapLinks(raw) {
   const map = new Map();
@@ -29,53 +46,71 @@ export function parseBootstrapLinks(raw) {
   return map;
 }
 
-export function deriveStableCustomerId(issuer, subject) {
-  const digest = createHash('sha256').update(`${issuer}\0${subject}`).digest('hex').slice(0, 24);
-  return `usr_${digest}`;
+/**
+ * Generate a provider-agnostic, persistent customerId (`usr_<24 hex chars>`).
+ */
+export function generateCustomerId() {
+  return `usr_${randomBytes(12).toString('hex')}`;
 }
 
 export function createOidcAuthMiddleware({ env = process.env, identityLinkModel = IdentityLink, fetchImpl = fetch } = {}) {
-  const issuer = normalizeIssuer(env.OIDC_ISSUER);
-  const explicitJwksUri = String(env.OIDC_JWKS_URI || '').trim();
+  const trustedIssuers = parseIssuers(env.OIDC_ISSUER);
+  const trustedIssuerSet = new Set(trustedIssuers);
+  const explicitJwksUri = trustedIssuers.length === 1 ? String(env.OIDC_JWKS_URI || '').trim() : '';
   const audience = String(env.OIDC_AUDIENCE || '').trim() || undefined;
   const bootstrapLinks = parseBootstrapLinks(env.OIDC_BOOTSTRAP_LINKS);
+  const linkByVerifiedEmail = String(env.OIDC_LINK_BY_VERIFIED_EMAIL || '').trim().toLowerCase() === 'true';
   const devBypassCustomerId = String(env.DEV_BYPASS_CUSTOMER_ID || '').trim();
   const isProd = env.NODE_ENV === 'production';
 
-  let jwksPromise = null;
+  const jwksCache = new Map();
 
-  async function getJwks() {
-    if (jwksPromise) return jwksPromise;
-    jwksPromise = (async () => {
+  async function getJwksForIssuer(issuer) {
+    if (jwksCache.has(issuer)) return jwksCache.get(issuer);
+    const promise = (async () => {
       let jwksUri = explicitJwksUri;
       if (!jwksUri) {
         const discoveryUrl = `${issuer}/.well-known/openid-configuration`;
         const resp = await fetchImpl(discoveryUrl);
         if (!resp.ok) {
-          throw new Error(`OIDC discovery failed (${resp.status})`);
+          throw new Error(`OIDC discovery failed (${resp.status}) for ${issuer}`);
         }
         const doc = await resp.json();
         if (!doc?.jwks_uri) {
-          throw new Error('OIDC discovery document missing jwks_uri');
+          throw new Error(`OIDC discovery document missing jwks_uri for ${issuer}`);
         }
         jwksUri = doc.jwks_uri;
       }
       return createRemoteJWKSet(new URL(jwksUri));
     })().catch((err) => {
-      jwksPromise = null;
+      jwksCache.delete(issuer);
       throw err;
     });
-    return jwksPromise;
+    jwksCache.set(issuer, promise);
+    return promise;
   }
 
-  async function resolveIdentityLink({ issuer: iss, subject: sub, email, name }) {
+  async function resolveIdentityLink({ issuer: iss, subject: sub, email, emailVerified, name }) {
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const existing = await identityLinkModel.findOne({ issuer: iss, subject: sub }).lean();
     if (existing?.customerId) {
       return existing;
     }
-    const mappedCustomerId = bootstrapLinks.get(`${iss}|${sub}`)
-      || bootstrapLinks.get(sub)
-      || deriveStableCustomerId(iss, sub);
+
+    let mappedCustomerId = bootstrapLinks.get(`${iss}|${sub}`) || bootstrapLinks.get(sub) || '';
+    if (!mappedCustomerId && linkByVerifiedEmail && emailVerified === true && normalizedEmail) {
+      const emailMatch = await identityLinkModel.findOne({ email: normalizedEmail }).lean();
+      if (emailMatch?.customerId) {
+        mappedCustomerId = String(emailMatch.customerId);
+      }
+    }
+    if (!mappedCustomerId) {
+      mappedCustomerId = generateCustomerId();
+    }
+
+    const setFields = {};
+    if (normalizedEmail) setFields.email = normalizedEmail;
+    if (name) setFields.name = String(name);
 
     const saved = await identityLinkModel.findOneAndUpdate(
       { issuer: iss, subject: sub },
@@ -85,10 +120,7 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
           subject: sub,
           customerId: String(mappedCustomerId),
         },
-        $set: {
-          ...(email ? { email: String(email) } : {}),
-          ...(name ? { name: String(name) } : {}),
-        },
+        ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
       },
       { upsert: true, new: true }
     ).lean();
@@ -96,8 +128,8 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
   }
 
   return async function oidcAuth(req, res, next) {
-    // Mode 1: Generic OIDC JWT verification (enforced whenever OIDC_ISSUER is set)
-    if (issuer) {
+    // Mode 1: Generic OIDC JWT verification (supports one or more comma-separated issuers)
+    if (trustedIssuers.length > 0) {
       const authHeader = String(req.headers.authorization || '');
       const match = authHeader.match(/^Bearer\s+(.+)$/i);
       if (!match || !match[1].trim()) {
@@ -108,15 +140,36 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
         });
       }
 
+      const token = match[1].trim();
+      let tokenIssuer = '';
       try {
-        const jwks = await getJwks();
+        const unverified = decodeJwt(token);
+        tokenIssuer = normalizeIssuer(unverified?.iss);
+      } catch {
+        return res.status(401).json({
+          success: false,
+          code: 'INVALID_TOKEN',
+          message: 'Malformed bearer token',
+        });
+      }
+
+      if (!tokenIssuer || !trustedIssuerSet.has(tokenIssuer)) {
+        return res.status(401).json({
+          success: false,
+          code: 'INVALID_TOKEN',
+          message: 'Token issuer is not trusted',
+        });
+      }
+
+      try {
+        const jwks = await getJwksForIssuer(tokenIssuer);
         const verifyOpts = {
-          issuer,
+          issuer: tokenIssuer,
           algorithms: ALLOWED_ALGS,
         };
         if (audience) verifyOpts.audience = audience;
 
-        const { payload } = await jwtVerify(match[1].trim(), jwks, verifyOpts);
+        const { payload } = await jwtVerify(token, jwks, verifyOpts);
         const subject = typeof payload.sub === 'string' ? payload.sub.trim() : '';
         if (!subject) {
           return res.status(401).json({
@@ -126,13 +179,20 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
           });
         }
         const email = typeof payload.email === 'string' ? payload.email : '';
+        const emailVerified = payload.email_verified === true;
         const name = typeof payload.name === 'string' ? payload.name : email;
 
-        const link = await resolveIdentityLink({ issuer, subject, email, name });
+        const link = await resolveIdentityLink({
+          issuer: tokenIssuer,
+          subject,
+          email,
+          emailVerified,
+          name,
+        });
         req.customerId = String(link.customerId);
         req.auth = {
           mode: 'oidc',
-          issuer,
+          issuer: tokenIssuer,
           subject,
           customerId: String(link.customerId),
           email: link.email || email,
