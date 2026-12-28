@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: anime-host-service
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3008
+      - key: MONGODB_URI
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: OIDC_ISSUER
+        sync: false
+      - key: OIDC_JWKS_URI
+        sync: false
+      - key: OIDC_AUDIENCE
+        sync: false
+      - key: OIDC_BOOTSTRAP_LINKS
+        sync: false

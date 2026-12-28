@@ -18,7 +18,7 @@ const collectionSchema = new mongoose.Schema({
     index: true,
   },
   customerId: {
-    type: Number,
+    type: mongoose.Schema.Types.Mixed,
     required: true,
     index: true,
   },

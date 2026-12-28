@@ -7,9 +7,13 @@ import TorrentManager from '../lib/data_manager/TorrentManager.js';
 
 const router = express.Router();
 
+function resolveCustomerId(req) {
+  return String(req.customerId || req.headers['customer-id'] || '').trim();
+}
+
 router.post('/status/bulk', async (req, res) => {
   try {
-    const customerId = req.headers['customer-id'];
+    const customerId = resolveCustomerId(req);
     if (!customerId) {
       return res.status(400).json({ success: false, message: 'Customer ID is required' });
     }
@@ -19,7 +23,7 @@ router.post('/status/bulk', async (req, res) => {
 
     const updateData = req.body.map((item) => ({
       ...item,
-      customerId: Number(customerId),
+      customerId,
     }));
 
     const manager = new CustomerCollectionManager();
@@ -42,7 +46,7 @@ router.post('/status/bulk', async (req, res) => {
 
 router.post('/status', async (req, res) => {
   try {
-    const customerId = req.headers['customer-id'];
+    const customerId = resolveCustomerId(req);
     if (!customerId) {
       return res.status(400).json({ success: false, message: 'Customer ID is required' });
     }
@@ -51,7 +55,7 @@ router.post('/status', async (req, res) => {
       contentType: updateData.contentType,
       contentId: updateData.contentId,
       refId: updateData.refId,
-      customerId: Number(customerId),
+      customerId,
       statusType: updateData.statusType,
       status: updateData.status,
       context: updateData.context,
@@ -71,7 +75,7 @@ router.post('/status', async (req, res) => {
 
 router.delete('/anime', async (req, res) => {
   try {
-    const customerId = req.headers['customer-id'];
+    const customerId = resolveCustomerId(req);
     const collectionItems = req.body;
     if (!customerId) {
       return res.status(400).json({ success: false, message: 'Customer ID is required' });
@@ -79,7 +83,7 @@ router.delete('/anime', async (req, res) => {
     if (!collectionItems.animeId) {
       return res.status(400).json({ success: false, message: 'Anime ID is required' });
     }
-    const result = await new CustomerCollectionManager().deleteCollectedAnime(Number(customerId), collectionItems.animeId);
+    const result = await new CustomerCollectionManager().deleteCollectedAnime(customerId, collectionItems.animeId);
     res.status(200).json({
       success: true,
       message: 'Collection deleted successfully',
@@ -96,7 +100,7 @@ router.delete('/anime', async (req, res) => {
 
 async function handleAddAnime(req, res) {
   try {
-    const customerId = req.headers['customer-id'];
+    const customerId = resolveCustomerId(req);
     const body = req.body || {};
     const aksSubjectId = body.aksSubjectId ? String(body.aksSubjectId).trim() : '';
     if (!customerId) {
@@ -113,7 +117,7 @@ async function handleAddAnime(req, res) {
     const preference = await new AnimePreferenceManager().ensurePreferenceRecord(aksSubjectId, {
       preferredSubtitle,
     });
-    await new CustomerCollectionManager().collectAnime(Number(customerId), {
+    await new CustomerCollectionManager().collectAnime(customerId, {
       animeId: aksSubjectId,
     });
 
@@ -144,12 +148,12 @@ router.get('/torrent/add', async (req, res) => {
 
 router.get('/', async (req, res) => {
   try {
-    const customerId = req.headers['customer-id'];
+    const customerId = resolveCustomerId(req);
     if (!customerId) {
       return res.status(400).json({ success: false, message: 'Customer ID is required' });
     }
     const collectionManager = new CustomerCollectionManager();
-    await collectionManager.getCustomerAnimeCollection(Number(customerId));
+    await collectionManager.getCustomerAnimeCollection(customerId);
     const collectionData = collectionManager.exportCustomerCollection();
     res.json({
       success: true,

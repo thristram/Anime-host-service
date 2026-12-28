@@ -10,7 +10,7 @@
     "migrate:aks": "node scripts/migrate-to-aks.js",
     "migrate:preferences": "node scripts/migrate-anime-preferences.js",
     "shadow:compare": "node scripts/shadow-compare.js",
-    "test": "node --test scripts/migrate-to-aks.test.mjs scripts/migrate-anime-preferences.test.mjs scripts/shadow-diff.test.mjs"
+    "test": "node --test scripts/migrate-to-aks.test.mjs scripts/migrate-anime-preferences.test.mjs scripts/oidc-auth.test.mjs scripts/shadow-diff.test.mjs"
   },
   "keywords": [
     "express",
@@ -26,6 +26,7 @@
     "dotenv": "^16.3.1",
     "express": "^4.18.2",
     "helmet": "^7.1.0",
+    "jose": "^6.3.1",
     "mongoose": "^8.0.3",
     "rss-parser": "^3.13.0"
   },

@@ -6,6 +6,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import database from './config/database.js';
+import { createOidcAuthMiddleware } from './middleware/oidcAuth.js';
 import animeRoutes from './routes/anime.js';
 import collectionRoutes from './routes/collection.js';
 import downloadsRoutes from './routes/downloads.js';
@@ -77,9 +78,17 @@ class Server {
       });
     });
 
-    this.app.use('/api/anime', animeRoutes);
-    this.app.use('/api/collection', collectionRoutes);
-    this.app.use('/api/downloads', downloadsRoutes);
+    const authMiddleware = createOidcAuthMiddleware();
+    this.app.get('/api/me', authMiddleware, (req, res) => {
+      res.json({
+        success: true,
+        data: req.auth,
+      });
+    });
+
+    this.app.use('/api/anime', authMiddleware, animeRoutes);
+    this.app.use('/api/collection', authMiddleware, collectionRoutes);
+    this.app.use('/api/downloads', authMiddleware, downloadsRoutes);
 
     this.app.get('/', (req, res) => {
       res.json({
