@@ -211,7 +211,15 @@ test('OAuthClientEngine is provider-agnostic (Trakt + dynamically registered 2nd
     assert.equal(r2.accessToken, 'refreshed-access');
     assert.equal(r3.accessToken, 'refreshed-access');
 
-    // 5. Disconnect
+    // 5. Public HTTPS OAuth callback bounce redirects cleanly to native iOS scheme without auth
+    const bounce = await fetch(`${baseUrl}/oauth/callback/trakt?code=abc123&state=st456&ignored=1`, { redirect: 'manual' });
+    assert.equal(bounce.status, 302);
+    assert.equal(bounce.headers.get('location'), 'com.thenoirclub.cour://oauth-callback/trakt?code=abc123&state=st456');
+
+    const badBounce = await fetch(`${baseUrl}/oauth/callback/bad.prov!`, { redirect: 'manual' });
+    assert.equal(badBounce.status, 400);
+
+    // 6. Disconnect
     const delRes = await (await fetch(`${baseUrl}/api/integrations/trakt`, { method: 'DELETE' })).json();
     assert.equal(delRes.data.connected, false);
   } finally {

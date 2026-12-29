@@ -98,6 +98,23 @@ export function createApp({
     });
   });
 
+  app.get('/oauth/callback/:provider', (req, res) => {
+    const provider = String(req.params.provider || '').trim().toLowerCase();
+    if (!/^[a-z0-9_-]{1,32}$/.test(provider)) {
+      return res.status(400).json({ success: false, message: 'Invalid provider' });
+    }
+    const params = new URLSearchParams();
+    for (const key of ['code', 'state', 'error', 'error_description']) {
+      const val = req.query[key];
+      if (typeof val === 'string' && val.length > 0) {
+        params.set(key, val);
+      }
+    }
+    const qs = params.toString();
+    const target = `com.thenoirclub.cour://oauth-callback/${encodeURIComponent(provider)}${qs ? `?${qs}` : ''}`;
+    return res.redirect(302, target);
+  });
+
   const ensureDatabase = async (req, res, next) => {
     try {
       await db.connect();
