@@ -120,13 +120,41 @@ function summarizeUserProgress(colItem, episodes = []) {
   };
 }
 
+function isYearOnlyPlaceholder(subject, episodes = [], now = new Date()) {
+  const air = String(subject?.airDate || '').trim();
+  if (!/^\d{4}-01-01$/.test(air)) return false;
+  const totalEps = Number(subject?.totalEpisodes || 0);
+  const hasBroadcastTime = Boolean(subject?.broadcast?.broadcastTime);
+  const hasExplicitJanEpisode = Array.isArray(episodes) && episodes.some((ep) => {
+    const epAir = String(ep?.airDate || ep?.airdate || '').slice(0, 10);
+    return epAir.startsWith(air.slice(0, 7));
+  });
+  if (hasBroadcastTime || hasExplicitJanEpisode) return false;
+  const todayIso = now.toISOString().slice(0, 10);
+  // Announced year-only anime (e.g. "2027" normalized to "2027-01-01") with 0 episodes and no broadcast time
+  return totalEps === 0 && (air > todayIso || episodes.length === 0);
+}
+
+function deriveAirStatus(subject, { totalEpisodes, airedEpisodes, now = new Date() }) {
+  const todayIso = now.toISOString().slice(0, 10);
+  const air = String(subject?.airDate || '').slice(0, 10);
+  if (air && air > todayIso) return 'upcoming';
+  if (totalEpisodes === 0 && airedEpisodes === 0 && subject?.broadcast?.isOngoing === false) {
+    return air && air >= todayIso.slice(0, 4) ? 'upcoming' : 'finished';
+  }
+  if (subject?.broadcast?.isOngoing === true) return 'airing';
+  if (totalEpisodes > 0 && airedEpisodes < totalEpisodes) return 'airing';
+  return 'finished';
+}
+
 function shapeCard(subject, colItem, { episodes = [], now = new Date() } = {}) {
   const progress = summarizeUserProgress(colItem, episodes);
   const totalEpisodes = Number(subject.totalEpisodes || episodes.length || 0);
   const airedEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now);
+  const airStatus = deriveAirStatus(subject, { totalEpisodes, airedEpisodes, now });
   const displayTitle = subject.names?.zh || subject.names?.en || subject.names?.original || 'Unknown';
   const studioEdge = Array.isArray(subject.staff)
-    ? subject.staff.find((s) => /动画制作|animation production|studio|anime_production/i.test(String(s.roleLabel || s.roleCode || s.role || s.position || '')))
+    ? subject.staff.find((s) => /动画制作|animation production|animation work|studio|anime_production/i.test(String(s.roleLabel || s.roleCode || s.role || s.position || '')))
     : null;
 
   return {
@@ -144,7 +172,8 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date() } = {}) {
     studio: studioEdge?.person?.names?.zh || studioEdge?.person?.names?.en || studioEdge?.person?.names?.original || studioEdge?.name || '',
     totalEpisodes,
     airedEpisodes: totalEpisodes > 0 ? Math.min(airedEpisodes, totalEpisodes) : airedEpisodes,
-    finishedAir: subject.broadcast?.isOngoing === false || (totalEpisodes > 0 && airedEpisodes >= totalEpisodes),
+    airStatus,
+    finishedAir: airStatus === 'finished',
     collected: progress.collected,
     interested: progress.interested,
     watchStatus: progress.watchStatus,
@@ -226,14 +255,28 @@ export function createAppRouter({
 
       const rawItems = schedResp?.data?.items || [];
       const subjectIds = rawItems.map((it) => it?.subject?.id).filter(Boolean);
+      const collectedInSeasonIds = subjectIds.filter((id) => colMap[id]?.collected);
       let hydratedMap = {};
+      let collectedEpisodeMap = {};
+
+      // Fast split hydration: fetch lightweight staff/rank for all items, and heavy episodes ONLY for user's collected shows
       if (subjectIds.length > 0) {
-        try {
-          const batchResp = await aksClient.batchSubjects(subjectIds, { include: ['episodes', 'staff'], refresh: 'snapshot', bearerToken });
-          hydratedMap = batchResp?.data?.items || {};
-        } catch (err) {
-          console.warn('App schedule batch hydration skipped:', err.message);
-        }
+        await Promise.all([
+          aksClient
+            .batchSubjects(subjectIds, { include: ['staff'], refresh: 'snapshot', bearerToken })
+            .then((resp) => { hydratedMap = resp?.data?.items || {}; })
+            .catch((err) => { console.warn('App schedule batch staff hydration skipped:', err.message); }),
+          collectedInSeasonIds.length > 0
+            ? aksClient
+                .batchSubjects(collectedInSeasonIds, { include: ['episodes'], refresh: 'snapshot', bearerToken })
+                .then((resp) => {
+                  for (const [sid, s] of Object.entries(resp?.data?.items || {})) {
+                    collectedEpisodeMap[sid] = Array.isArray(s?.episodes) ? s.episodes : [];
+                  }
+                })
+                .catch((err) => { console.warn('App schedule collected episode hydration skipped:', err.message); })
+            : Promise.resolve(),
+        ]);
       }
 
       const byWeekday = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
@@ -242,6 +285,7 @@ export function createAppRouter({
           const baseSubj = entry?.subject;
           if (!baseSubj?.id) return null;
           const rich = hydratedMap[baseSubj.id];
+          const episodes = collectedEpisodeMap[baseSubj.id] || [];
           const mergedSubj = rich
             ? {
                 ...baseSubj,
@@ -253,7 +297,11 @@ export function createAppRouter({
                 externalRefs: rich.externalRefs?.length ? rich.externalRefs : baseSubj.externalRefs,
               }
             : baseSubj;
-          const card = shapeCard(mergedSubj, colMap[baseSubj.id], { episodes: rich?.episodes || [], now });
+          // Exclude year-only announced TBA entries (e.g. "2027" normalized to "2027-01-01") from Winter schedule
+          if (requestedSeason === 'winter' && isYearOnlyPlaceholder(mergedSubj, episodes, now)) {
+            return null;
+          }
+          const card = shapeCard(mergedSubj, colMap[baseSubj.id], { episodes, now });
           byWeekday[card.weekday]?.push(card);
           return card;
         })
@@ -472,7 +520,12 @@ export function createAppRouter({
         }
         const schedResp = await aksClient.getSchedule(params, { bearerToken });
         const items = (schedResp?.data?.items || [])
-          .map((entry) => entry?.subject ? shapeCard(entry.subject, colMap[entry.subject.id], { now }) : null)
+          .map((entry) => {
+            const subj = entry?.subject;
+            if (!subj) return null;
+            if (season === 'winter' && isYearOnlyPlaceholder(subj, [], now)) return null;
+            return shapeCard(subj, colMap[subj.id], { now });
+          })
           .filter(Boolean);
         return res.json({ success: true, count: items.length, data: items });
       }

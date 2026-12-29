@@ -135,17 +135,30 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     ],
   };
 
+  const tbaPlaceholderSubject = {
+    id: 'aks_subj_konosuba_s4',
+    names: { zh: '为美好的世界献上祝福！第四季', original: 'この素晴らしい世界に祝福を！4' },
+    format: 'TV',
+    airDate: '2027-01-01',
+    broadcast: { broadcastWeekday: 5, broadcastTime: null, isOngoing: false },
+    totalEpisodes: 0,
+    staff: [{ roleLabel: 'Animation Work', person: { names: { zh: 'ENGI' } } }],
+  };
+
   const capturedSchedulePayloads = [];
   const mockAksClient = {
     async getSchedule(params) {
       capturedSchedulePayloads.push(params);
-      return { data: { items: [{ subject: mockSubject }] } };
+      return { data: { items: [{ subject: mockSubject }, { subject: tbaPlaceholderSubject }] } };
     },
-    async batchSubjects() {
-      return { data: { items: { [mockSubject.id]: mockSubject } } };
+    async batchSubjects(ids) {
+      const items = {};
+      if (ids.includes(mockSubject.id)) items[mockSubject.id] = mockSubject;
+      if (ids.includes(tbaPlaceholderSubject.id)) items[tbaPlaceholderSubject.id] = tbaPlaceholderSubject;
+      return { data: { items } };
     },
-    async getSubject() {
-      return { data: mockSubject };
+    async getSubject(id) {
+      return { data: id === tbaPlaceholderSubject.id ? tbaPlaceholderSubject : mockSubject };
     },
     async getWork() {
       return {
@@ -229,6 +242,14 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(schedJson.data.byWeekday['5'].length, 1);
     assert.equal(schedJson.data.byWeekday['5'][0].watchedCount, 1);
     assert.equal(schedJson.data.byWeekday['5'][0].studio, 'MADHOUSE');
+    // Year-only TBA placeholder (2027-01-01, 0 eps, no broadcastTime) must be filtered out of Winter schedule
+    assert.equal(schedJson.data.items.some((i) => i.id === tbaPlaceholderSubject.id), false);
+
+    // Detail for future TBA anime must show airStatus='upcoming' (NOT finishedAir=true) and match 'Animation Work' studio
+    const tbaDetail = await (await fetch(`${baseUrl}/api/app/anime/${tbaPlaceholderSubject.id}`)).json();
+    assert.equal(tbaDetail.data.airStatus, 'upcoming');
+    assert.equal(tbaDetail.data.finishedAir, false);
+    assert.equal(tbaDetail.data.studio, 'ENGI');
 
     // 2. Year validation
     const badYear = await fetch(`${baseUrl}/api/app/schedule?year=2009&season=winter`);
