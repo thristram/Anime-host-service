@@ -90,13 +90,25 @@ function deriveSeasonGroup(airDate) {
   return `${y} · ${label}`;
 }
 
+function isCollectedInAdh(colItem) {
+  if (!colItem) return false;
+  // Explicit soft-uncollect (statusType=65, status=0) removes from active library while preserving watch history
+  if (colItem.collected === false) return false;
+  if (colItem.collected === true) return true;
+  // Mirror ADH AnimeListManager: any anime present in anime_collection_status (watchStatus / interested / episode progress) is part of the user's library
+  if (typeof colItem.watchStatus === 'number') return true;
+  if (colItem.interested === true) return true;
+  if (colItem.ep && Object.keys(colItem.ep).length > 0) return true;
+  return false;
+}
+
 function summarizeUserProgress(colItem, episodes = []) {
   const epMap = colItem?.ep || {};
   const watchedEpisodeIds = [];
   const downloadMap = {};
   for (const [epId, state] of Object.entries(epMap)) {
     if (state?.watched) watchedEpisodeIds.push(epId);
-    if (state?.status !== undefined && state.status !== null) {
+    if (state?.status !== undefined && state?.status !== null) {
       downloadMap[epId] = state.status;
     }
   }
@@ -109,7 +121,7 @@ function summarizeUserProgress(colItem, episodes = []) {
     : watchedEpisodeIds.length;
 
   return {
-    collected: Boolean(colItem?.collected),
+    collected: isCollectedInAdh(colItem),
     interested: Boolean(colItem?.interested),
     watchStatus: typeof colItem?.watchStatus === 'number' ? colItem.watchStatus : 0,
     watchedCount,
@@ -255,7 +267,7 @@ export function createAppRouter({
 
       const rawItems = schedResp?.data?.items || [];
       const subjectIds = rawItems.map((it) => it?.subject?.id).filter(Boolean);
-      const collectedInSeasonIds = subjectIds.filter((id) => colMap[id]?.collected);
+      const collectedInSeasonIds = subjectIds.filter((id) => isCollectedInAdh(colMap[id]));
       let hydratedMap = {};
       let collectedEpisodeMap = {};
 
@@ -338,7 +350,7 @@ export function createAppRouter({
       const bearerToken = resolveBearerToken(req);
       const manager = collectionManagerFactory();
       const colMap = await manager.getCustomerAnimeCollection(customerId);
-      const collectedItems = Object.values(colMap).filter((item) => item?.collected);
+      const collectedItems = Object.values(colMap).filter((item) => isCollectedInAdh(item));
       const subjectIds = collectedItems.map((item) => item.contentId).filter(Boolean);
 
       const batchResp = subjectIds.length > 0
