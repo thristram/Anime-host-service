@@ -61,7 +61,27 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
   const bootstrapLinks = parseBootstrapLinks(env.OIDC_BOOTSTRAP_LINKS);
   const linkByVerifiedEmail = String(env.OIDC_LINK_BY_VERIFIED_EMAIL || '').trim().toLowerCase() === 'true';
   const devBypassCustomerId = String(env.DEV_BYPASS_CUSTOMER_ID || '').trim();
+  const adminIdentifiers = new Set(
+    [
+      ...String(env.AHS_ADMIN_CUSTOMER_IDS || '').split(','),
+      ...String(env.AHS_ADMIN_SUBJECTS || '').split(','),
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
   const isProd = env.NODE_ENV === 'production';
+
+  function resolveIsAdmin({ customerId = '', subject = '', issuer = '', payload = null } = {}) {
+    if (customerId && adminIdentifiers.has(String(customerId))) return true;
+    if (subject && adminIdentifiers.has(String(subject))) return true;
+    if (issuer && subject && adminIdentifiers.has(`${issuer}|${subject}`)) return true;
+    if (payload) {
+      if (payload.role === 'admin' || payload.is_admin === true) return true;
+      if (Array.isArray(payload.roles) && payload.roles.includes('admin')) return true;
+      if (Array.isArray(payload.groups) && payload.groups.includes('admin')) return true;
+    }
+    return false;
+  }
 
   const jwksCache = new Map();
 
@@ -197,6 +217,7 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
           customerId: String(link.customerId),
           email: link.email || email,
           name: link.name || name,
+          isAdmin: resolveIsAdmin({ customerId: link.customerId, subject, issuer: tokenIssuer, payload }),
         };
         return next();
       } catch (err) {
@@ -225,9 +246,10 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
       req.auth = {
         mode: 'dev_bypass',
         customerId: fallbackId,
+        isAdmin: resolveIsAdmin({ customerId: fallbackId }),
       };
     } else {
-      req.auth = { mode: 'dev_bypass', customerId: null };
+      req.auth = { mode: 'dev_bypass', customerId: null, isAdmin: false };
     }
     return next();
   };

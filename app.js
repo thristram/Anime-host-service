@@ -8,6 +8,9 @@ import { createOidcAuthMiddleware } from './middleware/oidcAuth.js';
 import animeRoutes from './routes/anime.js';
 import collectionRoutes from './routes/collection.js';
 import downloadsRoutes from './routes/downloads.js';
+import { createAppRouter } from './routes/app.js';
+import { createIntegrationsRouter } from './routes/integrations.js';
+import defaultSyncDispatcher from './lib/integrations/syncDispatcher.js';
 
 dotenv.config();
 
@@ -18,9 +21,16 @@ function resolveCorsOrigin() {
   return origins.length === 1 ? origins[0] : origins;
 }
 
-export function createApp({ db = database, authMiddleware } = {}) {
+export function createApp({
+  db = database,
+  authMiddleware,
+  appRouter,
+  integrationsRouter,
+} = {}) {
   const app = express();
   const resolveAuth = authMiddleware || createOidcAuthMiddleware();
+  const resolvedAppRouter = appRouter || createAppRouter({ syncDispatcher: defaultSyncDispatcher });
+  const resolvedIntegrationsRouter = integrationsRouter || createIntegrationsRouter();
 
   app.use(helmet({
     contentSecurityPolicy: {
@@ -81,6 +91,8 @@ export function createApp({ db = database, authMiddleware } = {}) {
         anime: '/api/anime',
         collection: '/api/collection',
         downloads: '/api/downloads',
+        app: '/api/app',
+        integrations: '/api/integrations',
       },
       documentation: 'See README.md and docs/api-contract.md',
     });
@@ -111,6 +123,8 @@ export function createApp({ db = database, authMiddleware } = {}) {
   app.use('/api/anime', resolveAuth, animeRoutes);
   app.use('/api/collection', resolveAuth, collectionRoutes);
   app.use('/api/downloads', resolveAuth, downloadsRoutes);
+  app.use('/api/app', resolveAuth, resolvedAppRouter);
+  app.use('/api/integrations', resolveAuth, resolvedIntegrationsRouter);
 
   app.use('*', (req, res) => {
     res.status(404).json({

@@ -12,7 +12,7 @@
     "dev": "nodemon server.js",
     "migrate:preferences": "node scripts/migrate-anime-preferences.js",
     "migrate:customer-id": "node scripts/migrate-customer-id.js",
-    "test": "node --test scripts/oidc-auth.test.mjs scripts/migrate-anime-preferences.test.mjs scripts/migrate-customer-id.test.mjs scripts/app.test.mjs"
+    "test": "node --test scripts/oidc-auth.test.mjs scripts/migrate-anime-preferences.test.mjs scripts/migrate-customer-id.test.mjs scripts/app.test.mjs scripts/app-bff.test.mjs scripts/integrations.test.mjs"
   },
   "keywords": [
     "express",

@@ -179,3 +179,57 @@ Response:
   }
 }
 ```
+
+
+---
+
+## Cour App BFF (`/api/app`)
+
+### `GET /api/app/schedule?year=&season=`
+Returns seasonal schedule grouped by weekday (`1=Mon..7=Sun`) merged with the caller's collection & episode watch state.
+- `year` range: `2010` .. `currentYear + 1`.
+- `season`: `winter | spring | summer | fall`.
+- If omitted, applies the **30-day lookahead default** (switches to the next season when `≤ 30` days remain in the current season).
+
+### `GET /api/app/library`
+Returns all collected anime (`statusType=65`) hydrated with AKS metadata, summary counts (`total`, `watched`, `following`, `waiting`, `withdrawn`, `interested`), and `lastUpdate` / `lastWatchedAt`.
+
+### `GET /api/app/anime/:aksSubjectId`
+Returns rich anime detail (synopsis, tags, characters + CV, staff, related anime series, main episodes with `watched` state from `statusType=52`).
+- For admin callers (`req.auth.isAdmin === true`), also includes `canViewDownloadProgress: true` and per-episode `downloadStatus` (`statusType=51`).
+
+### `GET /api/app/search?q=&scope=all|anime|character|person&year=&season=`
+Searches across anime titles, characters, and voice actors/staff/studios, or browses by `year` + `season`.
+
+### `POST /api/app/progress/episode`
+Body: `{ "aksSubjectId": "...", "aksEpisodeId": "...", "episodeNumber": 1, "watched": true }`
+Writes `contentType=7, statusType=52` (isolated from ADH download `statusType=51`), auto-collects on `watched=true`, and fans out to connected external providers via `sync_outbox`.
+
+### `POST /api/app/progress/season`
+Body: `{ "aksSubjectId": "...", "watchStatus": 1, "markAllAiredWatched": false, "episodeIds": [] }`
+Writes `statusType=50` (`-1|0|1|2|3`), ensures collection, and fans out to connected external providers.
+
+### `POST /api/app/progress/download` *(Admin only)*
+Body: `{ "aksSubjectId": "...", "aksEpisodeId": "...", "status": 1 }` (`0|1|4`)
+Updates ADH download state (`statusType=51`). Returns `403 ADMIN_REQUIRED` for non-admin callers.
+
+---
+
+## External OAuth & Sync (`/api/integrations`)
+
+### `GET /api/integrations/providers`
+Returns the dynamic list of registered OAuth providers (`id`, `displayName`, `configured`, `connected`, `status`, `username`, `capabilities`, `lastPullAt`, `lastPushAt`).
+
+### `POST /api/integrations/:provider/authorize`
+Body: `{ "redirectUri": "cour://oauth-callback/trakt" }`
+Returns `{ authorizeUrl, state }` with short-lived MongoDB TTL state (and PKCE `S256` when enabled by the provider).
+
+### `POST /api/integrations/:provider/exchange`
+Body: `{ "code": "...", "state": "..." }`
+Validates state, exchanges authorization code, stores AES-256-GCM encrypted tokens, and triggers an initial background pull.
+
+### `POST /api/integrations/sync` / `POST /api/integrations/:provider/sync`
+Pulls watched history from connected provider(s) into `statusType=52` (via AKS external ID + multi-season `episodeOffset` mapping) and flushes pending `sync_outbox` retries.
+
+### `DELETE /api/integrations/:provider`
+Revokes the token (best-effort) and removes the stored integration.

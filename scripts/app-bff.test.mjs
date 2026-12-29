@@ -1,0 +1,341 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createApp } from '../app.js';
+import CustomerCollectionManager from '../lib/data_manager/CustomerCollectionManager.js';
+import { createAppRouter, resolveDefaultSeason } from '../routes/app.js';
+
+function startTestServer(app) {
+  return new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+test('CustomerCollectionManager isolates statusType=52 watch progress from statusType=51 ADH downloads and preserves max lastUpdate', () => {
+  const manager = new CustomerCollectionManager();
+
+  // Out-of-order rows: newer watch date first, older collect date second
+  manager.addCollectionItem({
+    contentType: 7,
+    contentId: 'ep_1',
+    refId: 'aks_subj_1',
+    customerId: 60000215,
+    statusType: 52,
+    status: 1,
+    date: '2026-02-10T12:00:00.000Z',
+  });
+  manager.addCollectionItem({
+    contentType: 7,
+    contentId: 'ep_1',
+    refId: 'aks_subj_1',
+    customerId: 60000215,
+    statusType: 51,
+    status: 4, // ADH non-preferred download
+    date: '2026-02-01T12:00:00.000Z',
+  });
+  manager.addCollectionItem({
+    contentType: 2,
+    contentId: 'aks_subj_1',
+    refId: 'aks_subj_1',
+    customerId: 60000215,
+    statusType: 65,
+    status: 1,
+    date: '2026-01-15T00:00:00.000Z',
+  });
+  manager.addCollectionItem({
+    contentType: 2,
+    contentId: 'aks_subj_1',
+    refId: 'aks_subj_1',
+    customerId: 60000215,
+    statusType: 50,
+    status: 2,
+    date: '2026-02-05T00:00:00.000Z',
+  });
+
+  const item = manager.getCollectionItemByContentId('aks_subj_1');
+  assert.equal(item.collected, true);
+  assert.equal(item.watchStatus, 2);
+  // ADH download status untouched
+  assert.equal(item.ep.ep_1.status, 4);
+  // Cour watched status stored separately
+  assert.equal(item.ep.ep_1.watched, true);
+  assert.equal(item.ep.ep_1.watchedAt, '2026-02-10T12:00:00.000Z');
+  // lastUpdate must be the max timestamp across all rows
+  assert.equal(item.lastUpdate, '2026-02-10T12:00:00.000Z');
+  assert.equal(item.lastWatchedAt, '2026-02-10T12:00:00.000Z');
+
+  // Soft-uncollect (statusType=65, status=0) must preserve watch history
+  manager.addCollectionItem({
+    contentType: 2,
+    contentId: 'aks_subj_1',
+    refId: 'aks_subj_1',
+    customerId: 60000215,
+    statusType: 65,
+    status: 0,
+    date: '2026-02-12T00:00:00.000Z',
+  });
+  assert.equal(item.collected, false);
+  assert.equal(item.ep.ep_1.watched, true);
+  assert.equal(item.watchStatus, 2);
+});
+
+test('resolveDefaultSeason applies 30-day lookahead boundary rules accurately', () => {
+  // Mid-Fall (> 30 days before Dec 31) -> stays Fall
+  assert.deepEqual(resolveDefaultSeason(new Date('2026-11-15T00:00:00Z')), {
+    year: 2026,
+    season: 'fall',
+    id: '2026-fall',
+  });
+  // Dec 5 (<= 30 days before Dec 31) -> switches to next year's Winter
+  assert.deepEqual(resolveDefaultSeason(new Date('2026-12-05T00:00:00Z')), {
+    year: 2027,
+    season: 'winter',
+    id: '2027-winter',
+  });
+  // Mar 10 (<= 30 days before Mar 31) -> switches to Spring
+  assert.deepEqual(resolveDefaultSeason(new Date('2026-03-10T00:00:00Z')), {
+    year: 2026,
+    season: 'spring',
+    id: '2026-spring',
+  });
+  // Aug 15 (> 30 days before Sep 30) -> stays Summer
+  assert.deepEqual(resolveDefaultSeason(new Date('2026-08-15T00:00:00Z')), {
+    year: 2026,
+    season: 'summer',
+    id: '2026-summer',
+  });
+});
+
+test('/api/app/* BFF serves schedule, library, search, progress, and gates downloadStatus to admins only', async () => {
+  const fixedNow = new Date('2026-12-05T12:00:00Z'); // Defaults to 2027-winter
+  const recordedUpdates = [];
+  const recordedSyncs = [];
+  let currentIsAdmin = false;
+
+  const mockSubject = {
+    id: 'aks_subj_frieren_s2',
+    workId: 'aks_work_frieren',
+    names: { zh: '葬送的芙莉莲 第二季', en: 'Frieren S2', original: '葬送のフリーレン 第2期' },
+    format: 'TV',
+    airDate: '2026-01-16',
+    broadcast: { broadcastWeekday: 5, isOngoing: true },
+    images: { large: 'https://img.example/frieren.jpg' },
+    score: 8.9,
+    rank: 12,
+    totalEpisodes: 12,
+    summary: 'Frieren continues north.',
+    tags: [{ name: '奇幻' }, { name: '治愈' }],
+    staff: [{ role: '动画制作', person: { names: { zh: 'MADHOUSE' } } }],
+    characters: [{ character: { id: 'c1', names: { zh: '芙莉莲' } }, role: '主角', actors: [{ names: { zh: '种崎敦美' } }] }],
+    episodes: [
+      { id: 'ep_1', epNumber: 1, episodeType: 'MAIN', airDate: '2026-01-16', names: { zh: '第一话' } },
+      { id: 'ep_2', epNumber: 2, episodeType: 'MAIN', airDate: '2026-01-23', names: { zh: '第二话' } },
+    ],
+  };
+
+  const mockAksClient = {
+    async getSchedule() {
+      return { data: { items: [{ subject: mockSubject }] } };
+    },
+    async batchSubjects() {
+      return { data: { items: { [mockSubject.id]: mockSubject } } };
+    },
+    async getSubject() {
+      return { data: mockSubject };
+    },
+    async getWork() {
+      return {
+        data: {
+          members: [
+            { subjectId: mockSubject.id, mediaType: 'ANIME', names: mockSubject.names, format: 'TV', airDate: '2026-01-16' },
+          ],
+        },
+      };
+    },
+    async search() {
+      return {
+        data: {
+          results: [{ entityType: 'CHARACTER', matchLabel: '角色 · 芙莉莲', subject: mockSubject }],
+        },
+      };
+    },
+  };
+
+  const mockCollectionManager = {
+    async getCustomerAnimeCollection() {
+      return {
+        [mockSubject.id]: {
+          contentId: mockSubject.id,
+          collected: true,
+          interested: true,
+          watchStatus: 2,
+          ep: { ep_1: { watched: true, watchedAt: '2026-01-17T00:00:00Z', status: 1 } },
+          lastUpdate: '2026-01-17T00:00:00Z',
+          lastWatchedAt: '2026-01-17T00:00:00Z',
+        },
+      };
+    },
+    async updateCustomerCollection(ops) {
+      recordedUpdates.push(...ops);
+      return { matched: ops.length, modified: ops.length, upserted: 0 };
+    },
+  };
+
+  const mockPrefManager = {
+    async ensurePreferenceRecord() { return { aksSubjectId: mockSubject.id }; },
+  };
+
+  const mockSyncDispatcher = {
+    async enqueueEpisodeWatch(cid, payload) {
+      recordedSyncs.push({ type: 'ep', cid, payload });
+      return 1;
+    },
+    async enqueueSeasonStatus(cid, payload) {
+      recordedSyncs.push({ type: 'season', cid, payload });
+      return 1;
+    },
+  };
+
+  const appRouter = createAppRouter({
+    aksClient: mockAksClient,
+    collectionManagerFactory: () => mockCollectionManager,
+    preferenceManagerFactory: () => mockPrefManager,
+    syncDispatcher: mockSyncDispatcher,
+    nowProvider: () => fixedNow,
+  });
+
+  const mockDb = { async connect() { return true; }, isConnected() { return true; } };
+  const mockAuth = (req, _res, next) => {
+    req.customerId = '60000215';
+    req.auth = { mode: 'oidc', customerId: '60000215', isAdmin: currentIsAdmin };
+    next();
+  };
+
+  const { server, baseUrl } = await startTestServer(createApp({ db: mockDb, authMiddleware: mockAuth, appRouter }));
+  try {
+    // 1. Default schedule should resolve to 2027-winter (30-day lookahead from Dec 5, 2026)
+    const schedRes = await fetch(`${baseUrl}/api/app/schedule`);
+    assert.equal(schedRes.status, 200);
+    const schedJson = await schedRes.json();
+    assert.equal(schedJson.data.season.id, '2027-winter');
+    assert.equal(schedJson.data.yearRange.min, 2010);
+    assert.equal(schedJson.data.yearRange.max, 2027);
+    assert.equal(schedJson.data.byWeekday['5'].length, 1);
+    assert.equal(schedJson.data.byWeekday['5'][0].watchedCount, 1);
+
+    // 2. Year validation
+    const badYear = await fetch(`${baseUrl}/api/app/schedule?year=2009&season=winter`);
+    assert.equal(badYear.status, 400);
+    const tooFuture = await fetch(`${baseUrl}/api/app/schedule?year=2028&season=winter`);
+    assert.equal(tooFuture.status, 400);
+
+    // 3. Library
+    const libRes = await fetch(`${baseUrl}/api/app/library`);
+    assert.equal(libRes.status, 200);
+    const libJson = await libRes.json();
+    assert.equal(libJson.data.summary.total, 1);
+    assert.equal(libJson.data.summary.following, 1);
+
+    // 4. Detail for NON-ADMIN must NOT leak downloadStatus
+    currentIsAdmin = false;
+    const nonAdminDetail = await (await fetch(`${baseUrl}/api/app/anime/${mockSubject.id}`)).json();
+    assert.equal(nonAdminDetail.data.canViewDownloadProgress, false);
+    assert.equal('downloadStatus' in nonAdminDetail.data.episodes[0], false);
+
+    // Non-admin download mutation must return 403 ADMIN_REQUIRED
+    const forbiddenDl = await fetch(`${baseUrl}/api/app/progress/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aksSubjectId: mockSubject.id, aksEpisodeId: 'ep_1', status: 1 }),
+    });
+    assert.equal(forbiddenDl.status, 403);
+    assert.equal((await forbiddenDl.json()).code, 'ADMIN_REQUIRED');
+
+    // 5. Detail & download mutation for ADMIN
+    currentIsAdmin = true;
+    const adminDetail = await (await fetch(`${baseUrl}/api/app/anime/${mockSubject.id}`)).json();
+    assert.equal(adminDetail.data.canViewDownloadProgress, true);
+    assert.equal(adminDetail.data.episodes[0].downloadStatus, 1);
+
+    const allowedDl = await fetch(`${baseUrl}/api/app/progress/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aksSubjectId: mockSubject.id, aksEpisodeId: 'ep_2', status: 4 }),
+    });
+    assert.equal(allowedDl.status, 200);
+    assert.equal(recordedUpdates.at(-1).statusType, 51);
+    assert.equal(recordedUpdates.at(-1).status, 4);
+
+    // 6. Search (text + year/season browse)
+    const searchRes = await (await fetch(`${baseUrl}/api/app/search?q=芙莉莲&scope=character`)).json();
+    assert.equal(searchRes.count, 1);
+    assert.equal(searchRes.data[0].matchType, 'CHARACTER');
+
+    const browseRes = await (await fetch(`${baseUrl}/api/app/search?year=2026&season=winter`)).json();
+    assert.equal(browseRes.count, 1);
+
+    // 7. Episode watch progress writes statusType=52 + collects (statusType=65) + triggers syncDispatcher
+    const epRes = await fetch(`${baseUrl}/api/app/progress/episode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aksSubjectId: mockSubject.id, aksEpisodeId: 'ep_2', episodeNumber: 2, watched: true }),
+    });
+    assert.equal(epRes.status, 200);
+    const epJson = await epRes.json();
+    assert.equal(epJson.data.syncDispatched, 1);
+    assert.ok(recordedUpdates.some((u) => u.statusType === 52 && u.contentId === 'ep_2' && u.status === 1));
+    assert.equal(recordedSyncs.length, 1);
+
+    // 8. Season status writes statusType=50 + triggers syncDispatcher
+    const seasonRes = await fetch(`${baseUrl}/api/app/progress/season`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aksSubjectId: mockSubject.id, watchStatus: 1, markAllAiredWatched: true, episodeIds: ['ep_1', 'ep_2'] }),
+    });
+    assert.equal(seasonRes.status, 200);
+    assert.equal(recordedSyncs.length, 2);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('createAksClient forwards caller bearerToken and caches OAuth2 client_credentials tokens', async () => {
+  const { createAksClient } = await import('../lib/aks/aksClient.js');
+  const seenAuthHeaders = [];
+  let tokenFetches = 0;
+
+  const mockHttp = {
+    async post(_path, _body, cfg) {
+      seenAuthHeaders.push(cfg?.headers?.Authorization || null);
+      return { data: { data: { items: [] } } };
+    },
+  };
+  const mockFetch = async () => {
+    tokenFetches += 1;
+    return { ok: true, async json() { return { access_token: 'm2m-token-1', expires_in: 3600 }; } };
+  };
+
+  const client = createAksClient({
+    baseUrl: 'https://aks.thenoirclub.com',
+    oauthTokenUrl: 'https://auth.thenoirclub.com/api/auth/oauth2/token',
+    oauthClientId: 'ahs-m2m',
+    oauthClientSecret: 'ahs-sec',
+    http: mockHttp,
+    fetchImpl: mockFetch,
+    cacheTtlMs: 0,
+  });
+
+  // 1. Caller OIDC bearerToken takes priority (0 M2M token fetches)
+  await client.getSchedule({ years: [2026] }, { bearerToken: 'user-oidc-jwt' });
+  assert.equal(seenAuthHeaders[0], 'Bearer user-oidc-jwt');
+  assert.equal(tokenFetches, 0);
+
+  // 2. Background call without bearerToken falls back to cached OAuth2 client_credentials
+  await client.getSchedule({ years: [2026] });
+  await client.getSchedule({ years: [2027] });
+  assert.equal(seenAuthHeaders[1], 'Bearer m2m-token-1');
+  assert.equal(seenAuthHeaders[2], 'Bearer m2m-token-1');
+  assert.equal(tokenFetches, 1);
+});

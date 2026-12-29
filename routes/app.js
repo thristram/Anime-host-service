@@ -1,0 +1,688 @@
+import express from 'express';
+import aksDefaultClient from '../lib/aks/aksClient.js';
+import AnimePreferenceManager from '../lib/data_manager/AnimePreferenceManager.js';
+import CustomerCollectionManager, { normalizeStoredCustomerId } from '../lib/data_manager/CustomerCollectionManager.js';
+
+const SEASON_KEYS = ['winter', 'spring', 'summer', 'fall'];
+const MIN_YEAR = 2010;
+
+export function resolveDefaultSeason(now = new Date()) {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth() + 1;
+  const quarterIdx = month <= 3 ? 0 : month <= 6 ? 1 : month <= 9 ? 2 : 3;
+  const quarterEndMonth = (quarterIdx + 1) * 3;
+  const endOfSeason = new Date(Date.UTC(year, quarterEndMonth, 0, 23, 59, 59));
+  const daysLeft = (endOfSeason.getTime() - now.getTime()) / (1000 * 60 * 60 * 24);
+  if (daysLeft <= 30) {
+    const nextIdx = (quarterIdx + 1) % 4;
+    const nextYear = quarterIdx === 3 ? year + 1 : year;
+    return { year: nextYear, season: SEASON_KEYS[nextIdx], id: `${nextYear}-${SEASON_KEYS[nextIdx]}` };
+  }
+  return { year, season: SEASON_KEYS[quarterIdx], id: `${year}-${SEASON_KEYS[quarterIdx]}` };
+}
+
+function resolveCoverUrl(images, externalRefs) {
+  if (typeof images === 'string' && images) return images;
+  if (images && typeof images === 'object') {
+    const url = images.large || images.medium || images.small;
+    if (url) return url;
+  }
+  const bgmRef = (externalRefs || []).find(
+    (ref) => ref && ref.provider === 'bangumi' && ref.entityType === 'subject' && ref.externalId
+  );
+  if (bgmRef) {
+    return `https://api.bgm.tv/v0/subjects/${encodeURIComponent(String(bgmRef.externalId))}/image?type=large`;
+  }
+  return null;
+}
+
+function computeAiredEpisodes(episodes, now = new Date()) {
+  if (!Array.isArray(episodes) || episodes.length === 0) return 0;
+  const todayIso = now.toISOString().slice(0, 10);
+  return episodes.filter((ep) => {
+    const isMain = !ep.episodeType || String(ep.episodeType).toUpperCase() === 'MAIN' || ep.type === 0;
+    if (!isMain) return false;
+    if (!ep.airDate && !ep.airdate) return false;
+    const airStr = String(ep.airDate || ep.airdate).slice(0, 10);
+    return airStr <= todayIso;
+  }).length;
+}
+
+function deriveWeekday(subject) {
+  const w = subject?.broadcast?.broadcastWeekday;
+  if (Number.isInteger(w) && w >= 1 && w <= 7) return w;
+  if (subject?.airDate) {
+    const d = new Date(`${String(subject.airDate).slice(0, 10)}T00:00:00Z`);
+    if (!Number.isNaN(d.valueOf())) {
+      const day = d.getUTCDay();
+      return day === 0 ? 7 : day;
+    }
+  }
+  return 1;
+}
+
+function deriveSeasonGroup(airDate) {
+  if (!airDate) return '未知季度';
+  const m = String(airDate).match(/^(\d{4})-(\d{2})/);
+  if (!m) return '未知季度';
+  const y = m[1];
+  const month = Number(m[2]);
+  const label = month <= 3 ? '冬季' : month <= 6 ? '春季' : month <= 9 ? '夏季' : '秋季';
+  return `${y} · ${label}`;
+}
+
+function summarizeUserProgress(colItem, episodes = []) {
+  const epMap = colItem?.ep || {};
+  const watchedEpisodeIds = [];
+  const downloadMap = {};
+  for (const [epId, state] of Object.entries(epMap)) {
+    if (state?.watched) watchedEpisodeIds.push(epId);
+    if (state?.status !== undefined && state.status !== null) {
+      downloadMap[epId] = state.status;
+    }
+  }
+  const mainEpisodes = Array.isArray(episodes)
+    ? episodes.filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
+    : [];
+  const mainIdSet = new Set(mainEpisodes.map((e) => String(e.id)));
+  const watchedCount = mainIdSet.size > 0
+    ? watchedEpisodeIds.filter((id) => mainIdSet.has(id)).length
+    : watchedEpisodeIds.length;
+
+  return {
+    collected: Boolean(colItem?.collected),
+    interested: Boolean(colItem?.interested),
+    watchStatus: typeof colItem?.watchStatus === 'number' ? colItem.watchStatus : 0,
+    watchedCount,
+    watchedEpisodeIds,
+    downloadMap,
+    lastUpdate: colItem?.lastUpdate || null,
+    lastWatchedAt: colItem?.lastWatchedAt || null,
+  };
+}
+
+function shapeCard(subject, colItem, { episodes = [], now = new Date() } = {}) {
+  const progress = summarizeUserProgress(colItem, episodes);
+  const totalEpisodes = Number(subject.totalEpisodes || episodes.length || 0);
+  const airedEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now);
+  const displayTitle = subject.names?.zh || subject.names?.en || subject.names?.original || 'Unknown';
+  const studioEdge = Array.isArray(subject.staff)
+    ? subject.staff.find((s) => /动画制作|animation production|studio/i.test(String(s.role || s.position || '')))
+    : null;
+
+  return {
+    id: subject.id,
+    workId: subject.workId || null,
+    title: displayTitle,
+    originalTitle: subject.names?.original || '',
+    format: subject.format || 'TV',
+    airDate: subject.airDate || null,
+    seasonGroup: deriveSeasonGroup(subject.airDate),
+    weekday: deriveWeekday(subject),
+    coverUrl: resolveCoverUrl(subject.images, subject.externalRefs),
+    score: subject.score ?? null,
+    rank: subject.rank ?? null,
+    studio: studioEdge?.person?.names?.zh || studioEdge?.person?.names?.original || studioEdge?.name || '',
+    totalEpisodes,
+    airedEpisodes: totalEpisodes > 0 ? Math.min(airedEpisodes, totalEpisodes) : airedEpisodes,
+    finishedAir: subject.broadcast?.isOngoing === false || (totalEpisodes > 0 && airedEpisodes >= totalEpisodes),
+    collected: progress.collected,
+    interested: progress.interested,
+    watchStatus: progress.watchStatus,
+    watchedCount: progress.watchedCount,
+    lastUpdate: progress.lastUpdate,
+    lastWatchedAt: progress.lastWatchedAt,
+  };
+}
+
+export function createAppRouter({
+  aksClient = aksDefaultClient,
+  collectionManagerFactory = () => new CustomerCollectionManager(),
+  preferenceManagerFactory = () => new AnimePreferenceManager(),
+  syncDispatcher = null,
+  nowProvider = () => new Date(),
+} = {}) {
+  const router = express.Router();
+
+  function resolveCustomerId(req) {
+    return String(req.customerId || req.headers['customer-id'] || '').trim();
+  }
+
+  function resolveBearerToken(req) {
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    return match ? match[1].trim() : '';
+  }
+
+  function isAdminCaller(req) {
+    return Boolean(req.auth?.isAdmin);
+  }
+
+  // GET /api/app/schedule?year=2027&season=winter
+  router.get('/schedule', async (req, res) => {
+    try {
+      const customerId = resolveCustomerId(req);
+      if (!customerId) {
+        return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      }
+      const now = nowProvider();
+      const defaultSeason = resolveDefaultSeason(now);
+      const maxYear = now.getUTCFullYear() + 1;
+
+      const requestedYear = req.query.year ? Number.parseInt(String(req.query.year), 10) : defaultSeason.year;
+      const requestedSeason = req.query.season ? String(req.query.season).toLowerCase().trim() : defaultSeason.season;
+
+      if (!Number.isInteger(requestedYear) || requestedYear < MIN_YEAR || requestedYear > maxYear) {
+        return res.status(400).json({
+          success: false,
+          message: `year must be between ${MIN_YEAR} and ${maxYear}`,
+        });
+      }
+      if (!SEASON_KEYS.includes(requestedSeason)) {
+        return res.status(400).json({
+          success: false,
+          message: `season must be one of: ${SEASON_KEYS.join(', ')}`,
+        });
+      }
+
+      const seasonCode = `${requestedYear}-${requestedSeason}`;
+      const bearerToken = resolveBearerToken(req);
+      const manager = collectionManagerFactory();
+      const [schedResp, colMap] = await Promise.all([
+        aksClient.getSchedule(
+          {
+            seasons: [seasonCode],
+            years: [requestedYear],
+            groupBy: 'weekday',
+            includeNsfw: false,
+            limit: 120,
+          },
+          { bearerToken }
+        ),
+        manager.getCustomerAnimeCollection(customerId),
+      ]);
+
+      const rawItems = schedResp?.data?.items || [];
+      const subjectIds = rawItems.map((it) => it?.subject?.id).filter(Boolean);
+      let episodeMap = {};
+      if (subjectIds.length > 0 && rawItems.some((it) => it?.subject?.airedEpisodeCount == null)) {
+        try {
+          const batchResp = await aksClient.batchSubjects(subjectIds, { include: ['episodes'], refresh: 'snapshot', bearerToken });
+          const itemsObj = batchResp?.data?.items || {};
+          for (const [sid, subj] of Object.entries(itemsObj)) {
+            episodeMap[sid] = Array.isArray(subj?.episodes) ? subj.episodes : [];
+          }
+        } catch (err) {
+          console.warn('App schedule batch episode hydration skipped:', err.message);
+        }
+      }
+
+      const byWeekday = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
+      const items = rawItems
+        .map((entry) => {
+          const subj = entry?.subject;
+          if (!subj?.id) return null;
+          const card = shapeCard(subj, colMap[subj.id], { episodes: episodeMap[subj.id] || [], now });
+          byWeekday[card.weekday]?.push(card);
+          return card;
+        })
+        .filter(Boolean);
+
+      return res.json({
+        success: true,
+        data: {
+          season: { year: requestedYear, key: requestedSeason, id: seasonCode },
+          defaultSeason,
+          yearRange: { min: MIN_YEAR, max: maxYear },
+          total: items.length,
+          byWeekday,
+          items,
+        },
+      });
+    } catch (error) {
+      return res.status(502).json({
+        success: false,
+        message: 'Failed to load seasonal schedule',
+        error: error.message,
+      });
+    }
+  });
+
+  // GET /api/app/library
+  router.get('/library', async (req, res) => {
+    try {
+      const customerId = resolveCustomerId(req);
+      if (!customerId) {
+        return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      }
+      const now = nowProvider();
+      const bearerToken = resolveBearerToken(req);
+      const manager = collectionManagerFactory();
+      const colMap = await manager.getCustomerAnimeCollection(customerId);
+      const collectedItems = Object.values(colMap).filter((item) => item?.collected);
+      const subjectIds = collectedItems.map((item) => item.contentId).filter(Boolean);
+
+      const batchResp = subjectIds.length > 0
+        ? await aksClient.batchSubjects(subjectIds, { include: ['episodes'], refresh: 'snapshot', bearerToken })
+        : { data: { items: {} } };
+      const subjectsById = batchResp?.data?.items || {};
+
+      const items = collectedItems
+        .map((colItem) => {
+          const subj = subjectsById[colItem.contentId];
+          if (!subj) return null;
+          return shapeCard(subj, colItem, { episodes: subj.episodes || [], now });
+        })
+        .filter(Boolean);
+
+      const summary = {
+        total: items.length,
+        watched: items.filter((i) => i.watchStatus === 1).length,
+        following: items.filter((i) => i.watchStatus === 2).length,
+        waiting: items.filter((i) => i.watchStatus === 3).length,
+        withdrawn: items.filter((i) => i.watchStatus === -1).length,
+        interested: items.filter((i) => i.interested).length,
+      };
+
+      return res.json({
+        success: true,
+        data: { summary, items },
+      });
+    } catch (error) {
+      return res.status(502).json({
+        success: false,
+        message: 'Failed to load library',
+        error: error.message,
+      });
+    }
+  });
+
+  // GET /api/app/anime/:aksSubjectId
+  router.get('/anime/:aksSubjectId', async (req, res) => {
+    try {
+      const customerId = resolveCustomerId(req);
+      if (!customerId) {
+        return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      }
+      const subjectId = String(req.params.aksSubjectId || '').trim();
+      if (!subjectId) {
+        return res.status(400).json({ success: false, message: 'aksSubjectId is required' });
+      }
+
+      const now = nowProvider();
+      const bearerToken = resolveBearerToken(req);
+      const manager = collectionManagerFactory();
+      const [subjResp, colMap] = await Promise.all([
+        aksClient.getSubject(subjectId, {
+          include: ['episodes', 'work', 'characters', 'staff'],
+          refresh: 'snapshot',
+          bearerToken,
+        }),
+        manager.getCustomerAnimeCollection(customerId),
+      ]);
+
+      const subject = subjResp?.data;
+      if (!subject?.id) {
+        return res.status(404).json({ success: false, message: 'Anime not found' });
+      }
+
+      const colItem = colMap[subject.id] || null;
+      const episodes = Array.isArray(subject.episodes) ? subject.episodes : [];
+      const progress = summarizeUserProgress(colItem, episodes);
+      const baseCard = shapeCard(subject, colItem, { episodes, now });
+      const admin = isAdminCaller(req);
+
+      // Hydrate Work series members
+      let series = [];
+      if (subject.workId) {
+        try {
+          const workResp = await aksClient.getWork(subject.workId, { bearerToken });
+          const members = workResp?.data?.members || [];
+          const memberIds = members.map((m) => m.subjectId).filter(Boolean);
+          let memberCovers = {};
+          if (memberIds.length > 0 && members.some((m) => !m.images)) {
+            const batch = await aksClient.batchSubjects(memberIds, { include: [], refresh: 'snapshot', bearerToken });
+            memberCovers = batch?.data?.items || {};
+          }
+          series = members
+            .filter((m) => m.mediaType === 'ANIME')
+            .map((m) => ({
+              id: m.subjectId,
+              title: m.names?.zh || m.names?.en || m.names?.original || '',
+              format: m.format || 'TV',
+              airDate: m.airDate || null,
+              coverUrl: resolveCoverUrl(m.images || memberCovers[m.subjectId]?.images, memberCovers[m.subjectId]?.externalRefs),
+              isCurrent: m.subjectId === subject.id,
+            }));
+        } catch (err) {
+          console.warn('Work series hydration skipped:', err.message);
+        }
+      }
+
+      const mainEpisodes = episodes
+        .filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
+        .map((e) => {
+          const epId = String(e.id);
+          const epEntry = colItem?.ep?.[epId] || {};
+          return {
+            id: epId,
+            number: e.epNumber ?? e.sort ?? 0,
+            title: e.names?.zh || e.names?.original || '',
+            airDate: e.airDate || e.airdate || null,
+            watched: Boolean(epEntry.watched),
+            watchedAt: epEntry.watchedAt || null,
+            ...(admin ? { downloadStatus: epEntry.status ?? 0 } : {}),
+          };
+        })
+        .sort((a, b) => a.number - b.number);
+
+      const characters = (subject.characters || []).slice(0, 12).map((edge) => ({
+        id: edge.character?.id || edge.characterId || null,
+        name: edge.character?.names?.zh || edge.character?.names?.original || edge.name || '',
+        role: edge.role || edge.relation || '',
+        cv: edge.actors?.[0]?.names?.zh || edge.actors?.[0]?.names?.original || edge.cv || '',
+      }));
+
+      const staff = (subject.staff || []).slice(0, 10).map((edge) => ({
+        role: edge.role || edge.position || '',
+        name: edge.person?.names?.zh || edge.person?.names?.original || edge.name || '',
+      }));
+
+      return res.json({
+        success: true,
+        data: {
+          ...baseCard,
+          duration: subject.duration || '',
+          summary: subject.summary || '',
+          tags: Array.isArray(subject.tags) ? subject.tags.map((t) => (typeof t === 'string' ? t : t.name)).filter(Boolean).slice(0, 12) : [],
+          characters,
+          staff,
+          series,
+          episodes: mainEpisodes,
+          canViewDownloadProgress: admin,
+        },
+      });
+    } catch (error) {
+      return res.status(502).json({
+        success: false,
+        message: 'Failed to load anime detail',
+        error: error.message,
+      });
+    }
+  });
+
+  // GET /api/app/search?q=&scope=all|anime|character|person&year=&season=
+  router.get('/search', async (req, res) => {
+    try {
+      const customerId = resolveCustomerId(req);
+      if (!customerId) {
+        return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      }
+      const q = String(req.query.q || '').trim();
+      const scope = String(req.query.scope || 'all').toLowerCase();
+      const year = req.query.year ? Number.parseInt(String(req.query.year), 10) : null;
+      const season = req.query.season ? String(req.query.season).toLowerCase().trim() : null;
+      const now = nowProvider();
+      const bearerToken = resolveBearerToken(req);
+
+      const manager = collectionManagerFactory();
+      const colMap = await manager.getCustomerAnimeCollection(customerId);
+
+      // Browse by year/season when no text query is entered
+      if (!q && (year || season)) {
+        const params = { groupBy: 'season', includeNsfw: false, limit: 60 };
+        if (year && season && SEASON_KEYS.includes(season)) {
+          params.seasons = [`${year}-${season}`];
+          params.years = [year];
+        } else if (year) {
+          params.years = [year];
+        }
+        const schedResp = await aksClient.getSchedule(params, { bearerToken });
+        const items = (schedResp?.data?.items || [])
+          .map((entry) => entry?.subject ? shapeCard(entry.subject, colMap[entry.subject.id], { now }) : null)
+          .filter(Boolean);
+        return res.json({ success: true, count: items.length, data: items });
+      }
+
+      if (!q) {
+        return res.json({ success: true, count: 0, data: [] });
+      }
+
+      const entityTypes = scope === 'anime'
+        ? ['SUBJECT']
+        : scope === 'character'
+          ? ['CHARACTER']
+          : scope === 'person'
+            ? ['PERSON']
+            : ['SUBJECT', 'CHARACTER', 'PERSON'];
+
+      const searchResp = await aksClient.search({ query: q, entityTypes, mediaTypes: ['ANIME'], limit: 25, bearerToken });
+      const rawResults = searchResp?.data?.results || [];
+
+      const items = rawResults
+        .map((hit) => {
+          const subj = hit.subject || (hit.entityType === 'SUBJECT' ? hit : null);
+          if (!subj?.id) return null;
+          const card = shapeCard(subj, colMap[subj.id], { now });
+          if (year && card.airDate && !String(card.airDate).startsWith(String(year))) return null;
+          return {
+            ...card,
+            matchType: hit.entityType || 'SUBJECT',
+            matchLabel: hit.matchLabel || null,
+          };
+        })
+        .filter(Boolean);
+
+      return res.json({ success: true, count: items.length, data: items });
+    } catch (error) {
+      return res.status(502).json({
+        success: false,
+        message: 'Failed to search anime',
+        error: error.message,
+      });
+    }
+  });
+
+  // POST /api/app/progress/episode
+  router.post('/progress/episode', async (req, res) => {
+    try {
+      const customerId = resolveCustomerId(req);
+      if (!customerId) {
+        return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      }
+      const { aksSubjectId, aksEpisodeId, episodeNumber, watched = true, watchedAt } = req.body || {};
+      const subjectId = String(aksSubjectId || '').trim();
+      const episodeId = String(aksEpisodeId || '').trim();
+      if (!subjectId || !episodeId) {
+        return res.status(400).json({ success: false, message: 'aksSubjectId and aksEpisodeId are required' });
+      }
+
+      const manager = collectionManagerFactory();
+      const storedCustomerId = normalizeStoredCustomerId(customerId);
+      const eventDate = watchedAt ? new Date(watchedAt) : new Date();
+      const safeDate = Number.isNaN(eventDate.valueOf()) ? new Date() : eventDate;
+
+      const ops = [
+        {
+          contentType: 7,
+          contentId: episodeId,
+          refId: subjectId,
+          customerId: storedCustomerId,
+          statusType: 52,
+          status: watched ? 1 : 0,
+          date: safeDate,
+        },
+      ];
+      if (watched) {
+        ops.push({
+          contentType: 2,
+          contentId: subjectId,
+          refId: subjectId,
+          customerId: storedCustomerId,
+          statusType: 65,
+          status: 1,
+          date: safeDate,
+        });
+        await preferenceManagerFactory().ensurePreferenceRecord(subjectId, {});
+      }
+
+      await manager.updateCustomerCollection(ops);
+
+      let syncDispatched = 0;
+      if (syncDispatcher) {
+        syncDispatched = await syncDispatcher.enqueueEpisodeWatch(customerId, {
+          aksSubjectId: subjectId,
+          aksEpisodeId: episodeId,
+          episodeNumber: Number.isFinite(Number(episodeNumber)) ? Number(episodeNumber) : null,
+          watched: Boolean(watched),
+          occurredAt: safeDate,
+        }, { aksBearerToken: resolveBearerToken(req) });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          aksSubjectId: subjectId,
+          aksEpisodeId: episodeId,
+          watched: Boolean(watched),
+          watchedAt: safeDate.toISOString(),
+          syncDispatched,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to update episode progress',
+        error: error.message,
+      });
+    }
+  });
+
+  // POST /api/app/progress/season
+  router.post('/progress/season', async (req, res) => {
+    try {
+      const customerId = resolveCustomerId(req);
+      if (!customerId) {
+        return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      }
+      const { aksSubjectId, watchStatus, markAllAiredWatched = false, episodeIds = [] } = req.body || {};
+      const subjectId = String(aksSubjectId || '').trim();
+      const statusNum = Number(watchStatus);
+      if (!subjectId || ![-1, 0, 1, 2, 3].includes(statusNum)) {
+        return res.status(400).json({ success: false, message: 'Valid aksSubjectId and watchStatus (-1,0,1,2,3) are required' });
+      }
+
+      const manager = collectionManagerFactory();
+      const storedCustomerId = normalizeStoredCustomerId(customerId);
+      const now = nowProvider();
+      const ops = [
+        {
+          contentType: 2,
+          contentId: subjectId,
+          refId: subjectId,
+          customerId: storedCustomerId,
+          statusType: 50,
+          status: statusNum,
+          date: now,
+        },
+      ];
+      if (statusNum !== 0) {
+        ops.push({
+          contentType: 2,
+          contentId: subjectId,
+          refId: subjectId,
+          customerId: storedCustomerId,
+          statusType: 65,
+          status: 1,
+          date: now,
+        });
+        await preferenceManagerFactory().ensurePreferenceRecord(subjectId, {});
+      }
+      if (markAllAiredWatched && Array.isArray(episodeIds)) {
+        for (const epId of episodeIds) {
+          ops.push({
+            contentType: 7,
+            contentId: String(epId),
+            refId: subjectId,
+            customerId: storedCustomerId,
+            statusType: 52,
+            status: 1,
+            date: now,
+          });
+        }
+      }
+
+      await manager.updateCustomerCollection(ops);
+
+      let syncDispatched = 0;
+      if (syncDispatcher) {
+        syncDispatched = await syncDispatcher.enqueueSeasonStatus(customerId, {
+          aksSubjectId: subjectId,
+          watchStatus: statusNum,
+          markAllAiredWatched: Boolean(markAllAiredWatched),
+          occurredAt: now,
+        }, { aksBearerToken: resolveBearerToken(req) });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: { aksSubjectId: subjectId, watchStatus: statusNum, syncDispatched },
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to update season status',
+        error: error.message,
+      });
+    }
+  });
+
+  // POST /api/app/progress/download (Admin-only ADH download statusType=51)
+  router.post('/progress/download', async (req, res) => {
+    try {
+      if (!isAdminCaller(req)) {
+        return res.status(403).json({
+          success: false,
+          code: 'ADMIN_REQUIRED',
+          message: 'Admin role is required to update download progress',
+        });
+      }
+      const customerId = resolveCustomerId(req);
+      const { aksSubjectId, aksEpisodeId, status } = req.body || {};
+      const subjectId = String(aksSubjectId || '').trim();
+      const episodeId = String(aksEpisodeId || '').trim();
+      const statusNum = Number(status);
+      if (!customerId || !subjectId || !episodeId || ![0, 1, 4].includes(statusNum)) {
+        return res.status(400).json({ success: false, message: 'Valid aksSubjectId, aksEpisodeId, and status (0|1|4) are required' });
+      }
+
+      const manager = collectionManagerFactory();
+      await manager.updateCustomerCollection([
+        {
+          contentType: 7,
+          contentId: episodeId,
+          refId: subjectId,
+          customerId: normalizeStoredCustomerId(customerId),
+          statusType: 51,
+          status: statusNum,
+          date: nowProvider(),
+        },
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        data: { aksSubjectId: subjectId, aksEpisodeId: episodeId, downloadStatus: statusNum },
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to update download progress',
+        error: error.message,
+      });
+    }
+  });
+
+  return router;
+}
+
+export default createAppRouter;

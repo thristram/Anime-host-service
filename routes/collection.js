@@ -75,23 +75,52 @@ router.post('/status', async (req, res) => {
 router.delete('/anime', async (req, res) => {
   try {
     const customerId = resolveCustomerId(req);
-    const collectionItems = req.body;
+    const collectionItems = req.body || {};
     if (!customerId) {
       return res.status(400).json({ success: false, message: 'Customer ID is required' });
     }
     if (!collectionItems.animeId) {
       return res.status(400).json({ success: false, message: 'Anime ID is required' });
     }
-    const result = await new CustomerCollectionManager().deleteCollectedAnime(customerId, collectionItems.animeId);
+    const mode = String(req.query.mode || collectionItems.mode || 'hard').toLowerCase();
+    const manager = new CustomerCollectionManager();
+    const result = mode === 'soft'
+      ? await manager.uncollectAnime(customerId, collectionItems.animeId)
+      : await manager.deleteCollectedAnime(customerId, collectionItems.animeId);
     res.status(200).json({
       success: true,
-      message: 'Collection deleted successfully',
+      message: mode === 'soft' ? 'Anime uncollected successfully' : 'Collection deleted successfully',
       data: result,
     });
   } catch (error) {
     res.status(500).json({
       success: false,
       message: 'Failed to delete collection',
+      error: error.message,
+    });
+  }
+});
+
+router.post('/anime/uncollect', async (req, res) => {
+  try {
+    const customerId = resolveCustomerId(req);
+    const animeId = String(req.body?.aksSubjectId || req.body?.animeId || '').trim();
+    if (!customerId) {
+      return res.status(400).json({ success: false, message: 'Customer ID is required' });
+    }
+    if (!animeId) {
+      return res.status(400).json({ success: false, message: 'animeId is required' });
+    }
+    const result = await new CustomerCollectionManager().uncollectAnime(customerId, animeId);
+    res.status(200).json({
+      success: true,
+      message: 'Anime uncollected successfully',
+      data: result,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Failed to uncollect anime',
       error: error.message,
     });
   }
