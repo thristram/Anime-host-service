@@ -257,7 +257,7 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     const tooFuture = await fetch(`${baseUrl}/api/app/schedule?year=2028&season=winter`);
     assert.equal(tooFuture.status, 400);
 
-    // 3. Library (must include items with watchStatus/ep even without statusType=65, matching ADH)
+    // 3. Library (strictly requires statusType=65 collected=true)
     const libRes = await fetch(`${baseUrl}/api/app/library`);
     assert.equal(libRes.status, 200);
     const libJson = await libRes.json();
