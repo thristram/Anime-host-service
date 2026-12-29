@@ -4,7 +4,26 @@ import AnimePreferenceManager from '../lib/data_manager/AnimePreferenceManager.j
 import CustomerCollectionManager, { normalizeStoredCustomerId } from '../lib/data_manager/CustomerCollectionManager.js';
 
 const SEASON_KEYS = ['winter', 'spring', 'summer', 'fall'];
+const SEASON_TO_AKS_MONTH = {
+  winter: '01',
+  spring: '04',
+  summer: '07',
+  fall: '10',
+};
+const SORT_TO_AKS = {
+  rank: 'RANK_ASC',
+  popularity: 'RANK_ASC',
+  score: 'SCORE_DESC',
+  rating: 'SCORE_DESC',
+  airdate: 'AIR_DATE_DESC',
+  releasedate: 'AIR_DATE_DESC',
+};
 const MIN_YEAR = 2010;
+
+function toAksSeasonCode(year, seasonKey) {
+  const mm = SEASON_TO_AKS_MONTH[seasonKey] || '01';
+  return `${year}-${mm}`;
+}
 
 export function resolveDefaultSeason(now = new Date()) {
   const year = now.getUTCFullYear();
@@ -107,7 +126,7 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date() } = {}) {
   const airedEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now);
   const displayTitle = subject.names?.zh || subject.names?.en || subject.names?.original || 'Unknown';
   const studioEdge = Array.isArray(subject.staff)
-    ? subject.staff.find((s) => /动画制作|animation production|studio/i.test(String(s.role || s.position || '')))
+    ? subject.staff.find((s) => /动画制作|animation production|studio|anime_production/i.test(String(s.roleLabel || s.roleCode || s.role || s.position || '')))
     : null;
 
   return {
@@ -122,7 +141,7 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date() } = {}) {
     coverUrl: resolveCoverUrl(subject.images, subject.externalRefs),
     score: subject.score ?? null,
     rank: subject.rank ?? null,
-    studio: studioEdge?.person?.names?.zh || studioEdge?.person?.names?.original || studioEdge?.name || '',
+    studio: studioEdge?.person?.names?.zh || studioEdge?.person?.names?.en || studioEdge?.person?.names?.original || studioEdge?.name || '',
     totalEpisodes,
     airedEpisodes: totalEpisodes > 0 ? Math.min(airedEpisodes, totalEpisodes) : airedEpisodes,
     finishedAir: subject.broadcast?.isOngoing === false || (totalEpisodes > 0 && airedEpisodes >= totalEpisodes),
@@ -186,14 +205,17 @@ export function createAppRouter({
       }
 
       const seasonCode = `${requestedYear}-${requestedSeason}`;
+      const aksSeasonCode = toAksSeasonCode(requestedYear, requestedSeason);
+      const sortParam = String(req.query.sortBy || 'rank').toLowerCase().trim();
+      const aksSortBy = SORT_TO_AKS[sortParam] || 'RANK_ASC';
       const bearerToken = resolveBearerToken(req);
       const manager = collectionManagerFactory();
       const [schedResp, colMap] = await Promise.all([
         aksClient.getSchedule(
           {
-            seasons: [seasonCode],
-            years: [requestedYear],
-            groupBy: 'weekday',
+            seasons: [aksSeasonCode],
+            groupBy: 'WEEKDAY',
+            sortBy: aksSortBy,
             includeNsfw: false,
             limit: 120,
           },
@@ -204,25 +226,34 @@ export function createAppRouter({
 
       const rawItems = schedResp?.data?.items || [];
       const subjectIds = rawItems.map((it) => it?.subject?.id).filter(Boolean);
-      let episodeMap = {};
-      if (subjectIds.length > 0 && rawItems.some((it) => it?.subject?.airedEpisodeCount == null)) {
+      let hydratedMap = {};
+      if (subjectIds.length > 0) {
         try {
-          const batchResp = await aksClient.batchSubjects(subjectIds, { include: ['episodes'], refresh: 'snapshot', bearerToken });
-          const itemsObj = batchResp?.data?.items || {};
-          for (const [sid, subj] of Object.entries(itemsObj)) {
-            episodeMap[sid] = Array.isArray(subj?.episodes) ? subj.episodes : [];
-          }
+          const batchResp = await aksClient.batchSubjects(subjectIds, { include: ['episodes', 'staff'], refresh: 'snapshot', bearerToken });
+          hydratedMap = batchResp?.data?.items || {};
         } catch (err) {
-          console.warn('App schedule batch episode hydration skipped:', err.message);
+          console.warn('App schedule batch hydration skipped:', err.message);
         }
       }
 
       const byWeekday = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
       const items = rawItems
         .map((entry) => {
-          const subj = entry?.subject;
-          if (!subj?.id) return null;
-          const card = shapeCard(subj, colMap[subj.id], { episodes: episodeMap[subj.id] || [], now });
+          const baseSubj = entry?.subject;
+          if (!baseSubj?.id) return null;
+          const rich = hydratedMap[baseSubj.id];
+          const mergedSubj = rich
+            ? {
+                ...baseSubj,
+                rank: rich.rank ?? baseSubj.rank ?? null,
+                score: rich.score ?? baseSubj.score ?? null,
+                staff: rich.staff ?? baseSubj.staff,
+                totalEpisodes: rich.totalEpisodes ?? baseSubj.totalEpisodes,
+                images: rich.images || baseSubj.images,
+                externalRefs: rich.externalRefs?.length ? rich.externalRefs : baseSubj.externalRefs,
+              }
+            : baseSubj;
+          const card = shapeCard(mergedSubj, colMap[baseSubj.id], { episodes: rich?.episodes || [], now });
           byWeekday[card.weekday]?.push(card);
           return card;
         })
@@ -376,16 +407,19 @@ export function createAppRouter({
         })
         .sort((a, b) => a.number - b.number);
 
-      const characters = (subject.characters || []).slice(0, 12).map((edge) => ({
-        id: edge.character?.id || edge.characterId || null,
-        name: edge.character?.names?.zh || edge.character?.names?.original || edge.name || '',
-        role: edge.role || edge.relation || '',
-        cv: edge.actors?.[0]?.names?.zh || edge.actors?.[0]?.names?.original || edge.cv || '',
-      }));
+      const characters = (subject.characters || []).slice(0, 12).map((edge) => {
+        const actor = edge.voiceActors?.[0] || edge.actors?.[0];
+        return {
+          id: edge.character?.id || edge.characterId || null,
+          name: edge.character?.names?.zh || edge.character?.names?.en || edge.character?.names?.original || edge.name || '',
+          role: edge.roleType || edge.role || edge.relation || '',
+          cv: actor?.names?.zh || actor?.names?.en || actor?.names?.original || edge.cv || '',
+        };
+      });
 
-      const staff = (subject.staff || []).slice(0, 10).map((edge) => ({
-        role: edge.role || edge.position || '',
-        name: edge.person?.names?.zh || edge.person?.names?.original || edge.name || '',
+      const staff = (subject.staff || []).slice(0, 12).map((edge) => ({
+        role: edge.roleLabel || edge.roleCode || edge.role || edge.position || '',
+        name: edge.person?.names?.zh || edge.person?.names?.en || edge.person?.names?.original || edge.name || '',
       }));
 
       return res.json({
@@ -430,10 +464,9 @@ export function createAppRouter({
 
       // Browse by year/season when no text query is entered
       if (!q && (year || season)) {
-        const params = { groupBy: 'season', includeNsfw: false, limit: 60 };
+        const params = { groupBy: 'SEASON', includeNsfw: false, limit: 60 };
         if (year && season && SEASON_KEYS.includes(season)) {
-          params.seasons = [`${year}-${season}`];
-          params.years = [year];
+          params.seasons = [toAksSeasonCode(year, season)];
         } else if (year) {
           params.years = [year];
         }

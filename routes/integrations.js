@@ -96,10 +96,16 @@ export function createIntegrationsRouter({
         code,
         state,
       });
-      // Kick off initial background pull cleanly without blocking OAuth response
+      // Await initial pull before responding (serverless runtimes freeze background tasks after res.json)
       const aksBearerToken = resolveBearerToken(req);
-      Promise.resolve().then(() => syncDispatcher.pullFromProvider(customerId, req.params.provider, { aksBearerToken })).catch(() => {});
-      return res.json({ success: true, data });
+      let sync = null;
+      try {
+        sync = await syncDispatcher.pullFromProvider(customerId, req.params.provider, { aksBearerToken });
+      } catch (syncErr) {
+        console.warn(`Initial sync skipped for ${req.params.provider}:`, syncErr.message);
+        sync = { provider: req.params.provider, importedEpisodes: 0, error: syncErr.message };
+      }
+      return res.json({ success: true, data: { ...data, sync } });
     } catch (error) {
       return res.status(error.status || 500).json({
         success: false,

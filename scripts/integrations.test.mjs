@@ -263,7 +263,8 @@ test('TraktProvider + SyncDispatcher map episodeOffset outbound and pull multi-s
   const subjS1 = {
     id: 'aks_oshi_s1',
     workId: 'aks_work_oshi',
-    externalRefs: [{ provider: 'tmdb', externalId: '203737', seasonNumber: 1, episodeOffset: 0 }],
+    // Verify null seasonNumber/episodeOffset safely default to season 1, offset 0 (not 0!)
+    externalRefs: [{ provider: 'tmdb', externalId: '203737', seasonNumber: null, episodeOffset: null }],
     episodes: [{ id: 'ep_s1_1', epNumber: 1, episodeType: 'MAIN', airDate: '2023-04-12' }],
   };
   const subjS3 = {
@@ -279,7 +280,8 @@ test('TraktProvider + SyncDispatcher map episodeOffset outbound and pull multi-s
   const mockAksClient = {
     async getSubject(id) { return { data: id === 'aks_oshi_s3' ? subjS3 : subjS1 }; },
     async resolveExternal() {
-      return { data: { items: [{ input: { externalId: '203737' }, aksId: 'aks_oshi_s1' }] } };
+      // Matches real AKS OpenAPI ResolveExternalResponse { resolved: [...] }
+      return { data: { resolved: [{ input: { externalId: '203737' }, aksId: 'aks_oshi_s1', matchStatus: 'MATCHED' }] } };
     },
     async batchSubjects(ids) {
       const items = {};

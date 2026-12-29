@@ -127,16 +127,18 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     totalEpisodes: 12,
     summary: 'Frieren continues north.',
     tags: [{ name: '奇幻' }, { name: '治愈' }],
-    staff: [{ role: '动画制作', person: { names: { zh: 'MADHOUSE' } } }],
-    characters: [{ character: { id: 'c1', names: { zh: '芙莉莲' } }, role: '主角', actors: [{ names: { zh: '种崎敦美' } }] }],
+    staff: [{ roleCode: 'ANIME_PRODUCTION', roleLabel: '动画制作', person: { names: { zh: 'MADHOUSE' } } }],
+    characters: [{ character: { id: 'c1', names: { zh: '芙莉莲' } }, roleType: '主角', voiceActors: [{ names: { zh: '种崎敦美' } }] }],
     episodes: [
       { id: 'ep_1', epNumber: 1, episodeType: 'MAIN', airDate: '2026-01-16', names: { zh: '第一话' } },
       { id: 'ep_2', epNumber: 2, episodeType: 'MAIN', airDate: '2026-01-23', names: { zh: '第二话' } },
     ],
   };
 
+  const capturedSchedulePayloads = [];
   const mockAksClient = {
-    async getSchedule() {
+    async getSchedule(params) {
+      capturedSchedulePayloads.push(params);
       return { data: { items: [{ subject: mockSubject }] } };
     },
     async batchSubjects() {
@@ -215,15 +217,18 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
 
   const { server, baseUrl } = await startTestServer(createApp({ db: mockDb, authMiddleware: mockAuth, appRouter }));
   try {
-    // 1. Default schedule should resolve to 2027-winter (30-day lookahead from Dec 5, 2026)
-    const schedRes = await fetch(`${baseUrl}/api/app/schedule`);
+    // 1. Default schedule should resolve to 2027-winter -> AKS "2027-01" (30-day lookahead from Dec 5, 2026)
+    const schedRes = await fetch(`${baseUrl}/api/app/schedule?sortBy=score`);
     assert.equal(schedRes.status, 200);
     const schedJson = await schedRes.json();
     assert.equal(schedJson.data.season.id, '2027-winter');
+    assert.deepEqual(capturedSchedulePayloads[0].seasons, ['2027-01']);
+    assert.equal(capturedSchedulePayloads[0].sortBy, 'SCORE_DESC');
     assert.equal(schedJson.data.yearRange.min, 2010);
     assert.equal(schedJson.data.yearRange.max, 2027);
     assert.equal(schedJson.data.byWeekday['5'].length, 1);
     assert.equal(schedJson.data.byWeekday['5'][0].watchedCount, 1);
+    assert.equal(schedJson.data.byWeekday['5'][0].studio, 'MADHOUSE');
 
     // 2. Year validation
     const badYear = await fetch(`${baseUrl}/api/app/schedule?year=2009&season=winter`);
@@ -238,11 +243,14 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(libJson.data.summary.total, 1);
     assert.equal(libJson.data.summary.following, 1);
 
-    // 4. Detail for NON-ADMIN must NOT leak downloadStatus
+    // 4. Detail for NON-ADMIN must NOT leak downloadStatus and maps AKS StaffEdge/SubjectCharacterEdge accurately
     currentIsAdmin = false;
     const nonAdminDetail = await (await fetch(`${baseUrl}/api/app/anime/${mockSubject.id}`)).json();
     assert.equal(nonAdminDetail.data.canViewDownloadProgress, false);
     assert.equal('downloadStatus' in nonAdminDetail.data.episodes[0], false);
+    assert.equal(nonAdminDetail.data.characters[0].cv, '种崎敦美');
+    assert.equal(nonAdminDetail.data.characters[0].role, '主角');
+    assert.equal(nonAdminDetail.data.staff[0].role, '动画制作');
 
     // Non-admin download mutation must return 403 ADMIN_REQUIRED
     const forbiddenDl = await fetch(`${baseUrl}/api/app/progress/download`, {
