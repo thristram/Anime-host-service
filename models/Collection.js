@@ -42,5 +42,7 @@ const collectionSchema = new mongoose.Schema({
 });
 
 collectionSchema.index({ customerId: 1, contentType: 1, contentId: 1, refId: 1, statusType: 1 });
+collectionSchema.index({ customerId: 1, refId: 1 });
+collectionSchema.index({ customerId: 1, statusType: 1 });
 
 export default mongoose.model('Collection', collectionSchema, 'anime_collection_status');

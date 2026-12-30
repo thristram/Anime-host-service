@@ -84,6 +84,8 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
   }
 
   const jwksCache = new Map();
+  const identityLinkCache = new Map();
+  const IDENTITY_CACHE_TTL_MS = 5 * 60 * 1000;
 
   async function getJwksForIssuer(issuer) {
     if (jwksCache.has(issuer)) return jwksCache.get(issuer);
@@ -111,9 +113,17 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
   }
 
   async function resolveIdentityLink({ issuer: iss, subject: sub, email, emailVerified, name }) {
+    const cacheKey = `${iss}|${sub}`;
+    const cached = identityLinkCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const existing = await identityLinkModel.findOne({ issuer: iss, subject: sub }).lean();
     if (existing?.customerId) {
+      if (identityLinkCache.size > 500) identityLinkCache.clear();
+      identityLinkCache.set(cacheKey, { value: existing, expiresAt: Date.now() + IDENTITY_CACHE_TTL_MS });
       return existing;
     }
 
@@ -144,6 +154,10 @@ export function createOidcAuthMiddleware({ env = process.env, identityLinkModel 
       },
       { upsert: true, new: true }
     ).lean();
+    if (saved?.customerId) {
+      if (identityLinkCache.size > 500) identityLinkCache.clear();
+      identityLinkCache.set(cacheKey, { value: saved, expiresAt: Date.now() + IDENTITY_CACHE_TTL_MS });
+    }
     return saved;
   }
 

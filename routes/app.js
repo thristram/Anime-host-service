@@ -249,24 +249,41 @@ export function createAppRouter({
         });
       }
 
+      const t0 = Date.now();
       const seasonCode = `${requestedYear}-${requestedSeason}`;
       const aksSeasonCode = toAksSeasonCode(requestedYear, requestedSeason);
       const sortParam = String(req.query.sortBy || 'rank').toLowerCase().trim();
       const aksSortBy = SORT_TO_AKS[sortParam] || 'RANK_ASC';
       const bearerToken = resolveBearerToken(req);
       const manager = collectionManagerFactory();
+      const loadWatchCollection = typeof manager.getCustomerWatchCollection === 'function'
+        ? () => manager.getCustomerWatchCollection(customerId)
+        : () => manager.getCustomerAnimeCollection(customerId);
+
+      let schedMs = 0;
+      let dbMs = 0;
       const [schedResp, colMap] = await Promise.all([
-        aksClient.getSchedule(
-          {
-            seasons: [aksSeasonCode],
-            groupBy: 'WEEKDAY',
-            sortBy: aksSortBy,
-            includeNsfw: false,
-            limit: 120,
-          },
-          { bearerToken }
-        ),
-        manager.getCustomerAnimeCollection(customerId),
+        (async () => {
+          const s0 = Date.now();
+          const r = await aksClient.getSchedule(
+            {
+              seasons: [aksSeasonCode],
+              groupBy: 'WEEKDAY',
+              sortBy: aksSortBy,
+              includeNsfw: false,
+              limit: 120,
+            },
+            { bearerToken }
+          );
+          schedMs = Date.now() - s0;
+          return r;
+        })(),
+        (async () => {
+          const d0 = Date.now();
+          const r = await loadWatchCollection();
+          dbMs = Date.now() - d0;
+          return r;
+        })(),
       ]);
 
       const rawItems = schedResp?.data?.items || [];
@@ -274,27 +291,41 @@ export function createAppRouter({
       const collectedInSeasonIds = subjectIds.filter((id) => colMap[id]?.collected);
       let hydratedMap = {};
       let collectedEpisodeMap = {};
+      let batchLeanMs = 0;
+      let batchEpMs = 0;
 
-      // Fast split hydration: fetch lean rank/images (include: []) for all items (~10x smaller than staff),
+      // Fast split hydration: fetch lean rank/images (include: []) for all items (cached in aksClient),
       // and episodes ONLY for the user's collected shows in this season.
       if (subjectIds.length > 0) {
         await Promise.all([
-          aksClient
-            .batchSubjects(subjectIds, { include: [], refresh: 'snapshot', bearerToken })
-            .then((resp) => { hydratedMap = resp?.data?.items || {}; })
-            .catch((err) => { console.warn('App schedule batch rank hydration skipped:', err.message); }),
+          (async () => {
+            const b0 = Date.now();
+            await aksClient
+              .batchSubjects(subjectIds, { include: [], refresh: 'snapshot', bearerToken })
+              .then((resp) => { hydratedMap = resp?.data?.items || {}; })
+              .catch((err) => { console.warn('App schedule batch rank hydration skipped:', err.message); });
+            batchLeanMs = Date.now() - b0;
+          })(),
           collectedInSeasonIds.length > 0
-            ? aksClient
-                .batchSubjects(collectedInSeasonIds, { include: ['episodes'], refresh: 'snapshot', bearerToken })
-                .then((resp) => {
-                  for (const [sid, s] of Object.entries(resp?.data?.items || {})) {
-                    collectedEpisodeMap[sid] = Array.isArray(s?.episodes) ? s.episodes : [];
-                  }
-                })
-                .catch((err) => { console.warn('App schedule collected episode hydration skipped:', err.message); })
+            ? (async () => {
+                const e0 = Date.now();
+                await aksClient
+                  .batchSubjects(collectedInSeasonIds, { include: ['episodes'], refresh: 'snapshot', bearerToken })
+                  .then((resp) => {
+                    for (const [sid, s] of Object.entries(resp?.data?.items || {})) {
+                      collectedEpisodeMap[sid] = Array.isArray(s?.episodes) ? s.episodes : [];
+                    }
+                  })
+                  .catch((err) => { console.warn('App schedule collected episode hydration skipped:', err.message); });
+                batchEpMs = Date.now() - e0;
+              })()
             : Promise.resolve(),
         ]);
       }
+
+      const totalMs = Date.now() - t0;
+      res.set('Server-Timing', `sched;dur=${schedMs}, db;dur=${dbMs}, batch;dur=${batchLeanMs}, ep;dur=${batchEpMs}, total;dur=${totalMs}`);
+      console.log(`⏱ GET /api/app/schedule?season=${seasonCode} total=${totalMs}ms (sched=${schedMs}ms db=${dbMs}ms batch=${batchLeanMs}ms ep=${batchEpMs}ms items=${rawItems.length})`);
 
       const byWeekday = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
       const items = rawItems
@@ -351,16 +382,26 @@ export function createAppRouter({
       if (!customerId) {
         return res.status(400).json({ success: false, message: 'Customer ID is required' });
       }
+      const t0 = Date.now();
       const now = nowProvider();
       const bearerToken = resolveBearerToken(req);
       const manager = collectionManagerFactory();
-      const colMap = await manager.getCustomerAnimeCollection(customerId);
+      const d0 = Date.now();
+      const colMap = typeof manager.getCustomerWatchCollection === 'function'
+        ? await manager.getCustomerWatchCollection(customerId)
+        : await manager.getCustomerAnimeCollection(customerId);
+      const dbMs = Date.now() - d0;
       const collectedItems = Object.values(colMap).filter((item) => item?.collected);
       const subjectIds = collectedItems.map((item) => item.contentId).filter(Boolean);
 
+      const b0 = Date.now();
       const batchResp = subjectIds.length > 0
         ? await aksClient.batchSubjects(subjectIds, { include: ['episodes'], refresh: 'snapshot', bearerToken })
         : { data: { items: {} } };
+      const batchMs = Date.now() - b0;
+      const totalMs = Date.now() - t0;
+      res.set('Server-Timing', `db;dur=${dbMs}, batch;dur=${batchMs}, total;dur=${totalMs}`);
+      console.log(`⏱ GET /api/app/library total=${totalMs}ms (db=${dbMs}ms batch=${batchMs}ms collected=${subjectIds.length})`);
       const subjectsById = batchResp?.data?.items || {};
 
       const items = collectedItems
@@ -413,18 +454,39 @@ export function createAppRouter({
 
       // Single-subject MongoDB query (~12 rows instead of ~4,500!) + parallel AKS subject & work fetch
       const loadSubjectCollection = typeof manager.getCustomerSubjectCollection === 'function'
-        ? manager.getCustomerSubjectCollection(customerId, subjectId)
-        : manager.getCustomerAnimeCollection(customerId).then((m) => m[subjectId] || null);
+        ? () => manager.getCustomerSubjectCollection(customerId, subjectId)
+        : () => manager.getCustomerAnimeCollection(customerId).then((m) => m[subjectId] || null);
+
+      let subjMs = 0;
+      let dbMs = 0;
+      let workMs = 0;
+      let seriesBatchMs = 0;
+      let seriesTimedOut = false;
 
       const [subjResp, colItem, hintedWorkResp] = await Promise.all([
-        aksClient.getSubject(subjectId, {
-          include: ['episodes', 'work', 'characters', 'staff'],
-          refresh: 'snapshot',
-          bearerToken,
-        }),
-        loadSubjectCollection,
+        (async () => {
+          const s0 = Date.now();
+          const r = await aksClient.getSubject(subjectId, {
+            include: ['episodes', 'work', 'characters', 'staff'],
+            refresh: 'snapshot',
+            bearerToken,
+          });
+          subjMs = Date.now() - s0;
+          return r;
+        })(),
+        (async () => {
+          const d0 = Date.now();
+          const r = await loadSubjectCollection();
+          dbMs = Date.now() - d0;
+          return r;
+        })(),
         hintedWorkId
-          ? aksClient.getWork(hintedWorkId, { bearerToken }).catch(() => null)
+          ? (async () => {
+              const w0 = Date.now();
+              const r = await aksClient.getWork(hintedWorkId, { bearerToken }).catch(() => null);
+              workMs = Date.now() - w0;
+              return r;
+            })()
           : Promise.resolve(null),
       ]);
 
@@ -441,18 +503,28 @@ export function createAppRouter({
       let series = [];
       if (subject.workId) {
         try {
-          const workResp =
-            hintedWorkResp && subject.workId === hintedWorkId
-              ? hintedWorkResp
-              : await aksClient.getWork(subject.workId, { bearerToken });
+          let workResp = hintedWorkResp && subject.workId === hintedWorkId ? hintedWorkResp : null;
+          if (!workResp) {
+            const w0 = Date.now();
+            workResp = await aksClient.getWork(subject.workId, { bearerToken });
+            workMs = Date.now() - w0;
+          }
           const animeMembers = (workResp?.data?.members || []).filter((m) => m.mediaType === 'ANIME').slice(0, 12);
-          const memberIds = animeMembers.map((m) => m.subjectId).filter(Boolean);
+          const missingCoverIds = animeMembers
+            .filter((m) => !m.images && !m.externalRefs?.length)
+            .map((m) => m.subjectId)
+            .filter(Boolean);
           let memberCovers = {};
-          if (memberIds.length > 0 && animeMembers.some((m) => !m.images)) {
+          if (missingCoverIds.length > 0) {
+            const sb0 = Date.now();
             const batch = await Promise.race([
-              aksClient.batchSubjects(memberIds, { include: [], refresh: 'snapshot', bearerToken }),
-              new Promise((resolve) => setTimeout(() => resolve({ data: { items: {} } }), 1500)),
+              aksClient.batchSubjects(missingCoverIds, { include: [], refresh: 'snapshot', bearerToken }),
+              new Promise((resolve) => setTimeout(() => {
+                seriesTimedOut = true;
+                resolve({ data: { items: {} } });
+              }, 400)),
             ]);
+            seriesBatchMs = Date.now() - sb0;
             memberCovers = batch?.data?.items || {};
           }
           series = animeMembers.map((m) => ({
@@ -462,7 +534,7 @@ export function createAppRouter({
             airDate: m.airDate || null,
             coverUrl: resolveCoverUrl(
               m.images || memberCovers[m.subjectId]?.images,
-              memberCovers[m.subjectId]?.externalRefs,
+              m.externalRefs?.length ? m.externalRefs : memberCovers[m.subjectId]?.externalRefs,
               { size: 'common' }
             ),
             isCurrent: m.subjectId === subject.id,
@@ -471,7 +543,9 @@ export function createAppRouter({
           console.warn('Work series hydration skipped:', err.message);
         }
       }
-      console.log(`⏱ GET /api/app/anime/${subjectId} completed in ${Date.now() - t0}ms (hintedWork=${Boolean(hintedWorkResp)})`);
+      const totalMs = Date.now() - t0;
+      res.set('Server-Timing', `subj;dur=${subjMs}, db;dur=${dbMs}, work;dur=${workMs}, series;dur=${seriesBatchMs}, total;dur=${totalMs}`);
+      console.log(`⏱ GET /api/app/anime/${subjectId} total=${totalMs}ms (subj=${subjMs}ms db=${dbMs}ms work=${workMs}ms series=${seriesBatchMs}ms timedOut=${seriesTimedOut} hintedWork=${Boolean(hintedWorkResp)})`);
 
       const mainEpisodes = episodes
         .filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
@@ -543,7 +617,9 @@ export function createAppRouter({
       const bearerToken = resolveBearerToken(req);
 
       const manager = collectionManagerFactory();
-      const colMap = await manager.getCustomerAnimeCollection(customerId);
+      const colMap = typeof manager.getCustomerWatchCollection === 'function'
+        ? await manager.getCustomerWatchCollection(customerId)
+        : await manager.getCustomerAnimeCollection(customerId);
 
       // Browse by year/season when no text query is entered
       if (!q && (year || season)) {
@@ -613,9 +689,38 @@ export function createAppRouter({
       }
       const { aksSubjectId, aksEpisodeId, episodeNumber, watched = true, watchedAt } = req.body || {};
       const subjectId = String(aksSubjectId || '').trim();
-      const episodeId = String(aksEpisodeId || '').trim();
-      if (!subjectId || !episodeId) {
-        return res.status(400).json({ success: false, message: 'aksSubjectId and aksEpisodeId are required' });
+      let episodeId = String(aksEpisodeId || '').trim();
+      const parsedEpNum = Number.isFinite(Number(episodeNumber)) ? Number(episodeNumber) : null;
+      const bearerToken = resolveBearerToken(req);
+
+      if (!subjectId) {
+        return res.status(400).json({ success: false, message: 'aksSubjectId is required' });
+      }
+
+      // Resolve real AKS episode ID when caller only knows episodeNumber (e.g. UpNext +1 check-in)
+      // or sent a synthetic placeholder like "<subjectId>_ep_<n>"
+      if ((!episodeId || episodeId.startsWith(`${subjectId}_ep_`)) && parsedEpNum != null) {
+        try {
+          const subjResp = await aksClient.getSubject(subjectId, {
+            include: ['episodes'],
+            refresh: 'snapshot',
+            bearerToken,
+          });
+          const episodes = Array.isArray(subjResp?.data?.episodes) ? subjResp.data.episodes : [];
+          const matched = episodes.find((e) => {
+            const isMain = !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0;
+            return isMain && Number(e.epNumber ?? e.sort) === parsedEpNum;
+          });
+          if (matched?.id) {
+            episodeId = String(matched.id);
+          }
+        } catch (err) {
+          console.warn(`Episode ID resolution failed for ${subjectId} #${parsedEpNum}:`, err.message);
+        }
+      }
+
+      if (!episodeId) {
+        return res.status(400).json({ success: false, message: 'aksEpisodeId or resolvable episodeNumber is required' });
       }
 
       const manager = collectionManagerFactory();
@@ -654,10 +759,10 @@ export function createAppRouter({
         syncDispatched = await syncDispatcher.enqueueEpisodeWatch(customerId, {
           aksSubjectId: subjectId,
           aksEpisodeId: episodeId,
-          episodeNumber: Number.isFinite(Number(episodeNumber)) ? Number(episodeNumber) : null,
+          episodeNumber: parsedEpNum,
           watched: Boolean(watched),
           occurredAt: safeDate,
-        }, { aksBearerToken: resolveBearerToken(req) });
+        }, { aksBearerToken: bearerToken });
       }
 
       return res.status(200).json({

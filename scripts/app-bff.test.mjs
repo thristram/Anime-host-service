@@ -362,6 +362,16 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.ok(recordedUpdates.some((u) => u.statusType === 52 && u.contentId === 'ep_2' && u.status === 1));
     assert.equal(recordedSyncs.length, 1);
 
+    // 7b. Episode watch progress with only episodeNumber (no aksEpisodeId) must resolve real AKS ep ID ('ep_2')
+    const epByNumRes = await fetch(`${baseUrl}/api/app/progress/episode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aksSubjectId: mockSubject.id, episodeNumber: 2, watched: true }),
+    });
+    assert.equal(epByNumRes.status, 200);
+    const epByNumJson = await epByNumRes.json();
+    assert.equal(epByNumJson.data.aksEpisodeId, 'ep_2');
+
     // 8. Season status writes statusType=50 + triggers syncDispatcher
     const seasonRes = await fetch(`${baseUrl}/api/app/progress/season`, {
       method: 'POST',
@@ -369,7 +379,7 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
       body: JSON.stringify({ aksSubjectId: mockSubject.id, watchStatus: 1, markAllAiredWatched: true, episodeIds: ['ep_1', 'ep_2'] }),
     });
     assert.equal(seasonRes.status, 200);
-    assert.equal(recordedSyncs.length, 2);
+    assert.equal(recordedSyncs.length, 3);
   } finally {
     await new Promise((r) => server.close(r));
   }
