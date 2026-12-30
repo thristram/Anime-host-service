@@ -186,6 +186,8 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
 
   const capturedSchedulePayloads = [];
   let workFetchCount = 0;
+  let getPersonCalls = 0;
+  const capturedSearchPayloads = [];
   let fullCollectionFetchCount = 0;
   let singleSubjectCollectionFetchCount = 0;
   const mockAksClient = {
@@ -223,11 +225,17 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
         },
       };
     },
-    async search({ entityTypes }) {
+    async search(payload) {
+      capturedSearchPayloads.push(payload);
+      const { entityTypes } = payload;
       if (entityTypes?.includes('PERSON') && !entityTypes.includes('SUBJECT')) {
+        // Simulate upgraded AKS returning single-hop inline expanded anime hits (no extra getPerson call)
         return {
           data: {
-            results: [{ entityType: 'PERSON', id: 'aks_person_mappa', person: { id: 'aks_person_mappa', names: { original: 'MAPPA' } } }],
+            results: [
+              { entityType: 'PERSON', id: 'aks_person_mappa', source: 'tantivy', person: { id: 'aks_person_mappa', names: { original: 'MAPPA' } } },
+              { entityType: 'SUBJECT', id: mockSubject.id, source: 'tantivy_expanded', matchReason: '动画制作 · MAPPA', subject: mockSubject },
+            ],
           },
         };
       }
@@ -245,6 +253,7 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
       };
     },
     async getPerson() {
+      getPersonCalls += 1;
       return {
         data: {
           id: 'aks_person_mappa',
@@ -412,6 +421,10 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(personSearchRes.count, 1);
     assert.equal(personSearchRes.data[0].matchType, 'PERSON');
     assert.ok(personSearchRes.data[0].matchLabel.includes('MAPPA'));
+    assert.equal(getPersonCalls, 0);
+    assert.equal(capturedSearchPayloads.at(-1).fallback, 'local');
+    assert.equal(capturedSearchPayloads.at(-1).fast, true);
+    assert.equal(capturedSearchPayloads.at(-1).expandRelatedAnime, true);
 
     const browseRes = await (await fetch(`${baseUrl}/api/app/search?year=2026&season=winter`)).json();
     assert.equal(browseRes.count, 2);

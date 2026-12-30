@@ -668,9 +668,11 @@ export function createAppRouter({
       const bearerToken = resolveBearerToken(req);
 
       const manager = collectionManagerFactory();
-      const colMap = typeof manager.getCustomerWatchCollection === 'function'
-        ? await manager.getCustomerWatchCollection(customerId)
-        : await manager.getCustomerAnimeCollection(customerId);
+      const fetchCollection = () => (
+        typeof manager.getCustomerWatchCollection === 'function'
+          ? manager.getCustomerWatchCollection(customerId)
+          : manager.getCustomerAnimeCollection(customerId)
+      );
 
       // Browse by year/season when no text query is entered
       if (!q && (year || season)) {
@@ -680,7 +682,10 @@ export function createAppRouter({
         } else if (year) {
           params.years = [year];
         }
-        const schedResp = await aksClient.getSchedule(params, { bearerToken });
+        const [colMap, schedResp] = await Promise.all([
+          fetchCollection(),
+          aksClient.getSchedule(params, { bearerToken }),
+        ]);
         const items = (schedResp?.data?.items || [])
           .map((entry) => {
             const subj = entry?.subject;
@@ -704,7 +709,20 @@ export function createAppRouter({
             ? ['PERSON']
             : ['SUBJECT', 'CHARACTER', 'PERSON'];
 
-      const searchResp = await aksClient.search({ query: q, entityTypes, mediaTypes: ['ANIME'], limit: 25, bearerToken });
+      // Parallelize MongoDB collection lookup with single-hop fast Tantivy search on AKS
+      const [colMap, searchResp] = await Promise.all([
+        fetchCollection(),
+        aksClient.search({
+          query: q,
+          entityTypes,
+          mediaTypes: ['ANIME'],
+          limit: 25,
+          fallback: 'local',
+          fast: true,
+          expandRelatedAnime: true,
+          bearerToken,
+        }),
+      ]);
       const rawResults = searchResp?.data?.results || [];
 
       const bySubjectId = new Map();
@@ -724,13 +742,21 @@ export function createAppRouter({
 
       const personHits = [];
       const characterHits = [];
+      let aksExpandedInline = false;
 
       for (const hit of rawResults) {
         const type = String(hit.entityType || 'SUBJECT').toUpperCase();
+        const reason = hit.matchReason || hit.matchLabel || null;
+        if (String(hit.source || '').endsWith('_expanded') || hit.matchReason) {
+          aksExpandedInline = true;
+        }
         if (hit.subject?.id) {
-          addExpanded(hit.subject, type, hit.matchLabel || null);
+          const inferredType = reason
+            ? (reason.startsWith('角色') ? 'CHARACTER' : 'PERSON')
+            : type;
+          addExpanded(hit.subject, inferredType, reason);
         } else if (type === 'SUBJECT' && hit.id) {
-          addExpanded(hit, 'SUBJECT', hit.matchLabel || null);
+          addExpanded(hit, 'SUBJECT', reason);
         } else if (type === 'PERSON' && (hit.person?.id || hit.id)) {
           personHits.push(hit);
         } else if (type === 'CHARACTER' && (hit.character?.id || hit.id)) {
@@ -738,57 +764,59 @@ export function createAppRouter({
         }
       }
 
-      // Expand top PERSON (studios / voice actors / staff) and CHARACTER hits into their anime subjects in parallel
-      const expandTasks = [];
-      if (typeof aksClient.getPerson === 'function') {
-        for (const hit of personHits.slice(0, 3)) {
-          const personId = hit.person?.id || hit.id;
-          const fallbackName = hit.person?.names?.zh || hit.person?.names?.en || hit.person?.names?.original || q;
-          expandTasks.push(
-            aksClient
-              .getPerson(personId, { include: ['credits', 'voicedCharacters'], mediaTypes: ['ANIME'], limit: 25, bearerToken })
-              .then((resp) => {
-                const p = resp?.data;
-                if (!p) return;
-                const pName = p.names?.zh || p.names?.en || p.names?.original || fallbackName;
-                for (const vc of p.voicedCharacters?.items || []) {
-                  const charName = vc.character?.names?.zh || vc.character?.names?.original || '';
-                  const label = charName ? `声优 · ${pName}（${charName}）` : `声优 · ${pName}`;
-                  addExpanded(vc.subject, 'PERSON', label);
-                }
-                for (const cr of p.credits?.items || []) {
-                  const role = cr.roleLabel || cr.roleCode || '制作';
-                  addExpanded(cr.subject, 'PERSON', `${role} · ${pName}`);
-                }
-              })
-              .catch(() => {})
-          );
+      // Backwards-compatible fallback: only make extra getPerson/getCharacter calls if AKS didn't expand inline
+      if (!aksExpandedInline) {
+        const expandTasks = [];
+        if (typeof aksClient.getPerson === 'function') {
+          for (const hit of personHits.slice(0, 3)) {
+            const personId = hit.person?.id || hit.id;
+            const fallbackName = hit.person?.names?.zh || hit.person?.names?.en || hit.person?.names?.original || q;
+            expandTasks.push(
+              aksClient
+                .getPerson(personId, { include: ['credits', 'voicedCharacters'], mediaTypes: ['ANIME'], limit: 25, bearerToken })
+                .then((resp) => {
+                  const p = resp?.data;
+                  if (!p) return;
+                  const pName = p.names?.zh || p.names?.en || p.names?.original || fallbackName;
+                  for (const vc of p.voicedCharacters?.items || []) {
+                    const charName = vc.character?.names?.zh || vc.character?.names?.original || '';
+                    const label = charName ? `声优 · ${pName}（${charName}）` : `声优 · ${pName}`;
+                    addExpanded(vc.subject, 'PERSON', label);
+                  }
+                  for (const cr of p.credits?.items || []) {
+                    const role = cr.roleLabel || cr.roleCode || '制作';
+                    addExpanded(cr.subject, 'PERSON', `${role} · ${pName}`);
+                  }
+                })
+                .catch(() => {})
+            );
+          }
         }
-      }
-      if (typeof aksClient.getCharacter === 'function') {
-        for (const hit of characterHits.slice(0, 4)) {
-          const charId = hit.character?.id || hit.id;
-          const fallbackName = hit.character?.names?.zh || hit.character?.names?.en || hit.character?.names?.original || q;
-          expandTasks.push(
-            aksClient
-              .getCharacter(charId, { include: ['appearances'], mediaTypes: ['ANIME'], limit: 25, bearerToken })
-              .then((resp) => {
-                const ch = resp?.data;
-                if (!ch) return;
-                const cName = ch.names?.zh || ch.names?.en || ch.names?.original || fallbackName;
-                for (const app of ch.appearances?.items || []) {
-                  const cv = app.voiceActors?.[0]?.names?.zh || app.voiceActors?.[0]?.names?.original || '';
-                  const label = cv ? `角色 · ${cName}（CV: ${cv}）` : `角色 · ${cName}`;
-                  addExpanded(app.subject, 'CHARACTER', label);
-                }
-              })
-              .catch(() => {})
-          );
+        if (typeof aksClient.getCharacter === 'function') {
+          for (const hit of characterHits.slice(0, 4)) {
+            const charId = hit.character?.id || hit.id;
+            const fallbackName = hit.character?.names?.zh || hit.character?.names?.en || hit.character?.names?.original || q;
+            expandTasks.push(
+              aksClient
+                .getCharacter(charId, { include: ['appearances'], mediaTypes: ['ANIME'], limit: 25, bearerToken })
+                .then((resp) => {
+                  const ch = resp?.data;
+                  if (!ch) return;
+                  const cName = ch.names?.zh || ch.names?.en || ch.names?.original || fallbackName;
+                  for (const app of ch.appearances?.items || []) {
+                    const cv = app.voiceActors?.[0]?.names?.zh || app.voiceActors?.[0]?.names?.original || '';
+                    const label = cv ? `角色 · ${cName}（CV: ${cv}）` : `角色 · ${cName}`;
+                    addExpanded(app.subject, 'CHARACTER', label);
+                  }
+                })
+                .catch(() => {})
+            );
+          }
         }
-      }
 
-      if (expandTasks.length > 0) {
-        await Promise.all(expandTasks);
+        if (expandTasks.length > 0) {
+          await Promise.all(expandTasks);
+        }
       }
 
       const items = [...bySubjectId.values()];
