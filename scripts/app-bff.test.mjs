@@ -142,25 +142,52 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     airDate: '2027-01-01',
     broadcast: { broadcastWeekday: 5, broadcastTime: null, isOngoing: false },
     totalEpisodes: 0,
+    externalRefs: [{ provider: 'BANGUMI', entityType: 'SUBJECT', externalId: '999999' }],
     staff: [{ roleLabel: 'Animation Work', person: { names: { zh: 'ENGI' } } }],
   };
 
+  const archiveSnapshotSubject = {
+    id: 'aks_subj_archive_2025',
+    names: { zh: '旧季归档动画', original: 'Archive Anime' },
+    format: 'TV',
+    airDate: '2025-10-04',
+    broadcast: { broadcastWeekday: 6, isOngoing: false },
+    images: null,
+    externalRefs: [{ provider: 'BANGUMI', entityType: 'SUBJECT', externalId: '543210' }],
+    totalEpisodes: 12,
+  };
+
   const capturedSchedulePayloads = [];
+  let workFetchCount = 0;
+  let fullCollectionFetchCount = 0;
+  let singleSubjectCollectionFetchCount = 0;
   const mockAksClient = {
     async getSchedule(params) {
       capturedSchedulePayloads.push(params);
-      return { data: { items: [{ subject: mockSubject }, { subject: tbaPlaceholderSubject }] } };
+      return {
+        data: {
+          items: [
+            { subject: mockSubject },
+            { subject: tbaPlaceholderSubject },
+            { subject: archiveSnapshotSubject },
+          ],
+        },
+      };
     },
     async batchSubjects(ids) {
       const items = {};
       if (ids.includes(mockSubject.id)) items[mockSubject.id] = mockSubject;
       if (ids.includes(tbaPlaceholderSubject.id)) items[tbaPlaceholderSubject.id] = tbaPlaceholderSubject;
+      if (ids.includes(archiveSnapshotSubject.id)) items[archiveSnapshotSubject.id] = archiveSnapshotSubject;
       return { data: { items } };
     },
     async getSubject(id) {
-      return { data: id === tbaPlaceholderSubject.id ? tbaPlaceholderSubject : mockSubject };
+      if (id === tbaPlaceholderSubject.id) return { data: tbaPlaceholderSubject };
+      if (id === archiveSnapshotSubject.id) return { data: archiveSnapshotSubject };
+      return { data: mockSubject };
     },
     async getWork() {
+      workFetchCount += 1;
       return {
         data: {
           members: [
@@ -178,19 +205,24 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     },
   };
 
+  const mockColEntry = {
+    contentId: mockSubject.id,
+    collected: true,
+    interested: true,
+    watchStatus: 2,
+    ep: { ep_1: { watched: true, watchedAt: '2026-01-17T00:00:00Z', status: 1 } },
+    lastUpdate: '2026-01-17T00:00:00Z',
+    lastWatchedAt: '2026-01-17T00:00:00Z',
+  };
+
   const mockCollectionManager = {
     async getCustomerAnimeCollection() {
-      return {
-        [mockSubject.id]: {
-          contentId: mockSubject.id,
-          collected: true,
-          interested: true,
-          watchStatus: 2,
-          ep: { ep_1: { watched: true, watchedAt: '2026-01-17T00:00:00Z', status: 1 } },
-          lastUpdate: '2026-01-17T00:00:00Z',
-          lastWatchedAt: '2026-01-17T00:00:00Z',
-        },
-      };
+      fullCollectionFetchCount += 1;
+      return { [mockSubject.id]: mockColEntry };
+    },
+    async getCustomerSubjectCollection(_cid, sid) {
+      singleSubjectCollectionFetchCount += 1;
+      return sid === mockSubject.id ? mockColEntry : null;
     },
     async updateCustomerCollection(ops) {
       recordedUpdates.push(...ops);
@@ -244,12 +276,17 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(schedJson.data.byWeekday['5'][0].studio, 'MADHOUSE');
     // Year-only TBA placeholder (2027-01-01, 0 eps, no broadcastTime) must be filtered out of Winter schedule
     assert.equal(schedJson.data.items.some((i) => i.id === tbaPlaceholderSubject.id), false);
+    // Archive snapshot with images=null must fall back to fast Bangumi common (400px) cover URL
+    const archiveCard = schedJson.data.items.find((i) => i.id === archiveSnapshotSubject.id);
+    assert.equal(archiveCard?.coverUrl, 'https://api.bgm.tv/v0/subjects/543210/image?type=common');
 
-    // Detail for future TBA anime must show airStatus='upcoming' (NOT finishedAir=true) and match 'Animation Work' studio
+    // Detail for future TBA anime must show airStatus='upcoming' (NOT finishedAir=true), match 'Animation Work' studio,
+    // and use fast Bangumi medium (800px) cover URL
     const tbaDetail = await (await fetch(`${baseUrl}/api/app/anime/${tbaPlaceholderSubject.id}`)).json();
     assert.equal(tbaDetail.data.airStatus, 'upcoming');
     assert.equal(tbaDetail.data.finishedAir, false);
     assert.equal(tbaDetail.data.studio, 'ENGI');
+    assert.equal(tbaDetail.data.coverUrl, 'https://api.bgm.tv/v0/subjects/999999/image?type=medium');
 
     // 2. Year validation
     const badYear = await fetch(`${baseUrl}/api/app/schedule?year=2009&season=winter`);
@@ -264,9 +301,17 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(libJson.data.summary.total, 1);
     assert.equal(libJson.data.summary.following, 1);
 
-    // 4. Detail for NON-ADMIN must NOT leak downloadStatus and maps AKS StaffEdge/SubjectCharacterEdge accurately
+    // 4. Detail for NON-ADMIN must NOT leak downloadStatus, uses single-subject DB query + parallel hinted workId
     currentIsAdmin = false;
-    const nonAdminDetail = await (await fetch(`${baseUrl}/api/app/anime/${mockSubject.id}`)).json();
+    const fullBeforeDetail = fullCollectionFetchCount;
+    const singleBeforeDetail = singleSubjectCollectionFetchCount;
+    const workBeforeDetail = workFetchCount;
+    const nonAdminDetail = await (
+      await fetch(`${baseUrl}/api/app/anime/${mockSubject.id}?workId=${mockSubject.workId}`)
+    ).json();
+    assert.equal(fullCollectionFetchCount, fullBeforeDetail);
+    assert.equal(singleSubjectCollectionFetchCount, singleBeforeDetail + 1);
+    assert.equal(workFetchCount, workBeforeDetail + 1);
     assert.equal(nonAdminDetail.data.canViewDownloadProgress, false);
     assert.equal('downloadStatus' in nonAdminDetail.data.episodes[0], false);
     assert.equal(nonAdminDetail.data.characters[0].cv, '种崎敦美');
@@ -303,7 +348,7 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(searchRes.data[0].matchType, 'CHARACTER');
 
     const browseRes = await (await fetch(`${baseUrl}/api/app/search?year=2026&season=winter`)).json();
-    assert.equal(browseRes.count, 1);
+    assert.equal(browseRes.count, 2);
 
     // 7. Episode watch progress writes statusType=52 + collects (statusType=65) + triggers syncDispatcher
     const epRes = await fetch(`${baseUrl}/api/app/progress/episode`, {

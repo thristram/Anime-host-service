@@ -40,17 +40,33 @@ export function resolveDefaultSeason(now = new Date()) {
   return { year, season: SEASON_KEYS[quarterIdx], id: `${year}-${SEASON_KEYS[quarterIdx]}` };
 }
 
-function resolveCoverUrl(images, externalRefs) {
-  if (typeof images === 'string' && images) return images;
+function normalizeHttpsUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return null;
+  if (s.startsWith('http://')) return `https://${s.slice(7)}`;
+  return s;
+}
+
+function resolveCoverUrl(images, externalRefs, { size = 'common' } = {}) {
+  if (typeof images === 'string' && images) return normalizeHttpsUrl(images);
   if (images && typeof images === 'object') {
-    const url = images.large || images.medium || images.small;
-    if (url) return url;
+    const ordered = size === 'large'
+      ? [images.large, images.medium, images.common, images.small]
+      : [images.common, images.medium, images.large, images.small];
+    const url = ordered.find((u) => typeof u === 'string' && u.trim().length > 0);
+    if (url) return normalizeHttpsUrl(url);
   }
   const bgmRef = (externalRefs || []).find(
-    (ref) => ref && ref.provider === 'bangumi' && ref.entityType === 'subject' && ref.externalId
+    (ref) =>
+      ref &&
+      String(ref.provider || '').toLowerCase() === 'bangumi' &&
+      (!ref.entityType || String(ref.entityType).toLowerCase() === 'subject') &&
+      ref.externalId
   );
   if (bgmRef) {
-    return `https://api.bgm.tv/v0/subjects/${encodeURIComponent(String(bgmRef.externalId))}/image?type=large`;
+    // Use `common` (400px, ~50KB) for fast mobile list cards and `medium` (800px, ~160KB) for crisp Retina detail headers
+    const bgmType = size === 'large' ? 'medium' : 'common';
+    return `https://api.bgm.tv/v0/subjects/${encodeURIComponent(String(bgmRef.externalId))}/image?type=${bgmType}`;
   }
   return null;
 }
@@ -147,7 +163,7 @@ function deriveAirStatus(subject, { totalEpisodes, airedEpisodes, now = new Date
   return 'finished';
 }
 
-function shapeCard(subject, colItem, { episodes = [], now = new Date() } = {}) {
+function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSize = 'common' } = {}) {
   const progress = summarizeUserProgress(colItem, episodes);
   const totalEpisodes = Number(subject.totalEpisodes || episodes.length || 0);
   const airedEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now);
@@ -166,7 +182,7 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date() } = {}) {
     airDate: subject.airDate || null,
     seasonGroup: deriveSeasonGroup(subject.airDate),
     weekday: deriveWeekday(subject),
-    coverUrl: resolveCoverUrl(subject.images, subject.externalRefs),
+    coverUrl: resolveCoverUrl(subject.images, subject.externalRefs, { size: coverSize }),
     score: subject.score ?? null,
     rank: subject.rank ?? null,
     studio: studioEdge?.person?.names?.zh || studioEdge?.person?.names?.en || studioEdge?.person?.names?.original || studioEdge?.name || '',
@@ -259,13 +275,14 @@ export function createAppRouter({
       let hydratedMap = {};
       let collectedEpisodeMap = {};
 
-      // Fast split hydration: fetch lightweight staff/rank for all items, and heavy episodes ONLY for user's collected shows
+      // Fast split hydration: fetch lean rank/images (include: []) for all items (~10x smaller than staff),
+      // and episodes ONLY for the user's collected shows in this season.
       if (subjectIds.length > 0) {
         await Promise.all([
           aksClient
-            .batchSubjects(subjectIds, { include: ['staff'], refresh: 'snapshot', bearerToken })
+            .batchSubjects(subjectIds, { include: [], refresh: 'snapshot', bearerToken })
             .then((resp) => { hydratedMap = resp?.data?.items || {}; })
-            .catch((err) => { console.warn('App schedule batch staff hydration skipped:', err.message); }),
+            .catch((err) => { console.warn('App schedule batch rank hydration skipped:', err.message); }),
           collectedInSeasonIds.length > 0
             ? aksClient
                 .batchSubjects(collectedInSeasonIds, { include: ['episodes'], refresh: 'snapshot', bearerToken })
@@ -388,16 +405,27 @@ export function createAppRouter({
         return res.status(400).json({ success: false, message: 'aksSubjectId is required' });
       }
 
+      const t0 = Date.now();
       const now = nowProvider();
       const bearerToken = resolveBearerToken(req);
+      const hintedWorkId = String(req.query.workId || '').trim();
       const manager = collectionManagerFactory();
-      const [subjResp, colMap] = await Promise.all([
+
+      // Single-subject MongoDB query (~12 rows instead of ~4,500!) + parallel AKS subject & work fetch
+      const loadSubjectCollection = typeof manager.getCustomerSubjectCollection === 'function'
+        ? manager.getCustomerSubjectCollection(customerId, subjectId)
+        : manager.getCustomerAnimeCollection(customerId).then((m) => m[subjectId] || null);
+
+      const [subjResp, colItem, hintedWorkResp] = await Promise.all([
         aksClient.getSubject(subjectId, {
           include: ['episodes', 'work', 'characters', 'staff'],
           refresh: 'snapshot',
           bearerToken,
         }),
-        manager.getCustomerAnimeCollection(customerId),
+        loadSubjectCollection,
+        hintedWorkId
+          ? aksClient.getWork(hintedWorkId, { bearerToken }).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const subject = subjResp?.data;
@@ -405,38 +433,45 @@ export function createAppRouter({
         return res.status(404).json({ success: false, message: 'Anime not found' });
       }
 
-      const colItem = colMap[subject.id] || null;
       const episodes = Array.isArray(subject.episodes) ? subject.episodes : [];
-      const progress = summarizeUserProgress(colItem, episodes);
-      const baseCard = shapeCard(subject, colItem, { episodes, now });
+      const baseCard = shapeCard(subject, colItem, { episodes, now, coverSize: 'large' });
       const admin = isAdminCaller(req);
 
-      // Hydrate Work series members
+      // Hydrate Work series members (reuses parallel hintedWorkResp when available!)
       let series = [];
       if (subject.workId) {
         try {
-          const workResp = await aksClient.getWork(subject.workId, { bearerToken });
-          const members = workResp?.data?.members || [];
-          const memberIds = members.map((m) => m.subjectId).filter(Boolean);
+          const workResp =
+            hintedWorkResp && subject.workId === hintedWorkId
+              ? hintedWorkResp
+              : await aksClient.getWork(subject.workId, { bearerToken });
+          const animeMembers = (workResp?.data?.members || []).filter((m) => m.mediaType === 'ANIME').slice(0, 12);
+          const memberIds = animeMembers.map((m) => m.subjectId).filter(Boolean);
           let memberCovers = {};
-          if (memberIds.length > 0 && members.some((m) => !m.images)) {
-            const batch = await aksClient.batchSubjects(memberIds, { include: [], refresh: 'snapshot', bearerToken });
+          if (memberIds.length > 0 && animeMembers.some((m) => !m.images)) {
+            const batch = await Promise.race([
+              aksClient.batchSubjects(memberIds, { include: [], refresh: 'snapshot', bearerToken }),
+              new Promise((resolve) => setTimeout(() => resolve({ data: { items: {} } }), 1500)),
+            ]);
             memberCovers = batch?.data?.items || {};
           }
-          series = members
-            .filter((m) => m.mediaType === 'ANIME')
-            .map((m) => ({
-              id: m.subjectId,
-              title: m.names?.zh || m.names?.en || m.names?.original || '',
-              format: m.format || 'TV',
-              airDate: m.airDate || null,
-              coverUrl: resolveCoverUrl(m.images || memberCovers[m.subjectId]?.images, memberCovers[m.subjectId]?.externalRefs),
-              isCurrent: m.subjectId === subject.id,
-            }));
+          series = animeMembers.map((m) => ({
+            id: m.subjectId,
+            title: m.names?.zh || m.names?.en || m.names?.original || '',
+            format: m.format || 'TV',
+            airDate: m.airDate || null,
+            coverUrl: resolveCoverUrl(
+              m.images || memberCovers[m.subjectId]?.images,
+              memberCovers[m.subjectId]?.externalRefs,
+              { size: 'common' }
+            ),
+            isCurrent: m.subjectId === subject.id,
+          }));
         } catch (err) {
           console.warn('Work series hydration skipped:', err.message);
         }
       }
+      console.log(`⏱ GET /api/app/anime/${subjectId} completed in ${Date.now() - t0}ms (hintedWork=${Boolean(hintedWorkResp)})`);
 
       const mainEpisodes = episodes
         .filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
