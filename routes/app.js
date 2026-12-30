@@ -466,13 +466,25 @@ export function createAppRouter({
       const [subjResp, colItem, hintedWorkResp] = await Promise.all([
         (async () => {
           const s0 = Date.now();
-          const r = await aksClient.getSubject(subjectId, {
-            include: ['episodes', 'work', 'characters', 'staff'],
+          // Use AKS /v1/subjects/batch snapshot fast-path (parallel tokio::try_join! against remote Postgres, ~2x faster than single getSubject)
+          // and omit redundant `work` include since we already fetch /v1/works/:workId in parallel.
+          const batchResp = await aksClient.batchSubjects([subjectId], {
+            include: ['episodes', 'characters', 'staff'],
             refresh: 'snapshot',
             bearerToken,
           });
+          const redirectedId = batchResp?.data?.redirects?.[subjectId];
+          let subjectData = batchResp?.data?.items?.[subjectId] || (redirectedId ? batchResp?.data?.items?.[redirectedId] : null);
+          if (!subjectData) {
+            const fallbackResp = await aksClient.getSubject(subjectId, {
+              include: ['episodes', 'characters', 'staff'],
+              refresh: 'snapshot',
+              bearerToken,
+            });
+            subjectData = fallbackResp?.data || null;
+          }
           subjMs = Date.now() - s0;
-          return r;
+          return { data: subjectData };
         })(),
         (async () => {
           const d0 = Date.now();

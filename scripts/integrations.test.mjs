@@ -340,4 +340,40 @@ test('TraktProvider + SyncDispatcher map episodeOffset outbound and pull multi-s
   assert.ok(writtenCollectionOps.some((o) => o.contentId === 'ep_s3_1' && o.refId === 'aks_oshi_s3' && o.statusType === 52 && o.status === 1));
   // Must NEVER write ADH download statusType=51
   assert.equal(writtenCollectionOps.some((o) => o.statusType === 51), false);
+
+  // Fallback test: when Trakt /sync/watched/shows omits `seasons` (Trakt Discussion #775),
+  // TraktProvider must automatically fall back to /sync/history/episodes and still reconcile episodes.
+  const fallbackFetch = async (url) => {
+    if (String(url).includes('/sync/watched/shows')) {
+      return {
+        ok: true,
+        headers: { get: () => '1' },
+        async json() {
+          return [{ plays: 2, last_watched_at: '2026-01-20T00:00:00Z', show: { title: 'Oshi no Ko', ids: { tmdb: 203737 } } }];
+        },
+      };
+    }
+    if (String(url).includes('/sync/history/episodes')) {
+      return {
+        ok: true,
+        headers: { get: () => '1' },
+        async json() {
+          return [
+            { watched_at: '2026-01-10T00:00:00Z', episode: { season: 1, number: 1 }, show: { title: 'Oshi no Ko', ids: { tmdb: 203737 } } },
+            { watched_at: '2026-01-20T00:00:00Z', episode: { season: 1, number: 25 }, show: { title: 'Oshi no Ko', ids: { tmdb: 203737 } } },
+          ];
+        },
+      };
+    }
+    return { ok: true, headers: { get: () => '1' }, async json() { return {}; } };
+  };
+  const fallbackTrakt = createTraktProvider({ fetchImpl: fallbackFetch });
+  const fallbackEvents = await fallbackTrakt.pullWatchedHistory({
+    accessToken: 'tok',
+    clientId: 't_cid',
+    aksClient: mockAksClient,
+  });
+  assert.equal(fallbackEvents.length, 2);
+  assert.ok(fallbackEvents.some((e) => e.aksEpisodeId === 'ep_s1_1'));
+  assert.ok(fallbackEvents.some((e) => e.aksEpisodeId === 'ep_s3_1'));
 });
