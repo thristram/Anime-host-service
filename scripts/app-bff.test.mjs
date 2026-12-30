@@ -223,10 +223,43 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
         },
       };
     },
-    async search() {
+    async search({ entityTypes }) {
+      if (entityTypes?.includes('PERSON') && !entityTypes.includes('SUBJECT')) {
+        return {
+          data: {
+            results: [{ entityType: 'PERSON', id: 'aks_person_mappa', person: { id: 'aks_person_mappa', names: { original: 'MAPPA' } } }],
+          },
+        };
+      }
+      if (entityTypes?.includes('CHARACTER') && !entityTypes.includes('SUBJECT')) {
+        return {
+          data: {
+            results: [{ entityType: 'CHARACTER', id: 'aks_char_frieren', character: { id: 'aks_char_frieren', names: { zh: '芙莉莲' } } }],
+          },
+        };
+      }
       return {
         data: {
-          results: [{ entityType: 'CHARACTER', matchLabel: '角色 · 芙莉莲', subject: mockSubject }],
+          results: [{ entityType: 'SUBJECT', id: mockSubject.id, subject: mockSubject }],
+        },
+      };
+    },
+    async getPerson() {
+      return {
+        data: {
+          id: 'aks_person_mappa',
+          names: { original: 'MAPPA' },
+          credits: { items: [{ roleLabel: '动画制作', subject: mockSubject }] },
+          voicedCharacters: { items: [] },
+        },
+      };
+    },
+    async getCharacter() {
+      return {
+        data: {
+          id: 'aks_char_frieren',
+          names: { zh: '芙莉莲' },
+          appearances: { items: [{ roleType: 'MAIN', subject: mockSubject, voiceActors: [{ names: { zh: '种崎敦美' } }] }] },
         },
       };
     },
@@ -369,10 +402,16 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(recordedUpdates.at(-1).statusType, 51);
     assert.equal(recordedUpdates.at(-1).status, 4);
 
-    // 6. Search (text + year/season browse)
+    // 6. Search (character + person studio/CV expansion + year/season browse)
     const searchRes = await (await fetch(`${baseUrl}/api/app/search?q=芙莉莲&scope=character`)).json();
     assert.equal(searchRes.count, 1);
     assert.equal(searchRes.data[0].matchType, 'CHARACTER');
+    assert.ok(searchRes.data[0].matchLabel.includes('芙莉莲'));
+
+    const personSearchRes = await (await fetch(`${baseUrl}/api/app/search?q=MAPPA&scope=person`)).json();
+    assert.equal(personSearchRes.count, 1);
+    assert.equal(personSearchRes.data[0].matchType, 'PERSON');
+    assert.ok(personSearchRes.data[0].matchLabel.includes('MAPPA'));
 
     const browseRes = await (await fetch(`${baseUrl}/api/app/search?year=2026&season=winter`)).json();
     assert.equal(browseRes.count, 2);

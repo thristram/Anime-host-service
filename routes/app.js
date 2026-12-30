@@ -208,6 +208,7 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSiz
     title: displayTitle,
     originalTitle: subject.names?.original || '',
     format: subject.format || 'TV',
+    originCountry: String(subject?.broadcast?.originCountry || 'UNKNOWN').toUpperCase(),
     airDate: subject.airDate || null,
     seasonGroup: deriveSeasonGroup(subject.airDate),
     weekday: deriveWeekday(subject),
@@ -706,19 +707,94 @@ export function createAppRouter({
       const searchResp = await aksClient.search({ query: q, entityTypes, mediaTypes: ['ANIME'], limit: 25, bearerToken });
       const rawResults = searchResp?.data?.results || [];
 
-      const items = rawResults
-        .map((hit) => {
-          const subj = hit.subject || (hit.entityType === 'SUBJECT' ? hit : null);
-          if (!subj?.id) return null;
-          const card = shapeCard(subj, colMap[subj.id], { now });
-          if (year && card.airDate && !String(card.airDate).startsWith(String(year))) return null;
-          return {
-            ...card,
-            matchType: hit.entityType || 'SUBJECT',
-            matchLabel: hit.matchLabel || null,
-          };
-        })
-        .filter(Boolean);
+      const bySubjectId = new Map();
+      const addExpanded = (subj, matchType, matchLabel) => {
+        if (!subj?.id) return;
+        if (subj.mediaType && String(subj.mediaType).toUpperCase() !== 'ANIME') return;
+        if (bySubjectId.has(subj.id)) return;
+        const card = shapeCard(subj, colMap[subj.id], { now });
+        if (year && card.airDate && !String(card.airDate).startsWith(String(year))) return;
+        if (season && SEASON_KEYS.includes(season) && card.airDate) {
+          const m = Number(String(card.airDate).slice(5, 7));
+          const cardSeason = m <= 3 ? 'winter' : m <= 6 ? 'spring' : m <= 9 ? 'summer' : 'fall';
+          if (cardSeason !== season) return;
+        }
+        bySubjectId.set(subj.id, { ...card, matchType, matchLabel });
+      };
+
+      const personHits = [];
+      const characterHits = [];
+
+      for (const hit of rawResults) {
+        const type = String(hit.entityType || 'SUBJECT').toUpperCase();
+        if (hit.subject?.id) {
+          addExpanded(hit.subject, type, hit.matchLabel || null);
+        } else if (type === 'SUBJECT' && hit.id) {
+          addExpanded(hit, 'SUBJECT', hit.matchLabel || null);
+        } else if (type === 'PERSON' && (hit.person?.id || hit.id)) {
+          personHits.push(hit);
+        } else if (type === 'CHARACTER' && (hit.character?.id || hit.id)) {
+          characterHits.push(hit);
+        }
+      }
+
+      // Expand top PERSON (studios / voice actors / staff) and CHARACTER hits into their anime subjects in parallel
+      const expandTasks = [];
+      if (typeof aksClient.getPerson === 'function') {
+        for (const hit of personHits.slice(0, 3)) {
+          const personId = hit.person?.id || hit.id;
+          const fallbackName = hit.person?.names?.zh || hit.person?.names?.en || hit.person?.names?.original || q;
+          expandTasks.push(
+            aksClient
+              .getPerson(personId, { include: ['credits', 'voicedCharacters'], mediaTypes: ['ANIME'], limit: 25, bearerToken })
+              .then((resp) => {
+                const p = resp?.data;
+                if (!p) return;
+                const pName = p.names?.zh || p.names?.en || p.names?.original || fallbackName;
+                for (const vc of p.voicedCharacters?.items || []) {
+                  const charName = vc.character?.names?.zh || vc.character?.names?.original || '';
+                  const label = charName ? `声优 · ${pName}（${charName}）` : `声优 · ${pName}`;
+                  addExpanded(vc.subject, 'PERSON', label);
+                }
+                for (const cr of p.credits?.items || []) {
+                  const role = cr.roleLabel || cr.roleCode || '制作';
+                  addExpanded(cr.subject, 'PERSON', `${role} · ${pName}`);
+                }
+              })
+              .catch(() => {})
+          );
+        }
+      }
+      if (typeof aksClient.getCharacter === 'function') {
+        for (const hit of characterHits.slice(0, 4)) {
+          const charId = hit.character?.id || hit.id;
+          const fallbackName = hit.character?.names?.zh || hit.character?.names?.en || hit.character?.names?.original || q;
+          expandTasks.push(
+            aksClient
+              .getCharacter(charId, { include: ['appearances'], mediaTypes: ['ANIME'], limit: 25, bearerToken })
+              .then((resp) => {
+                const ch = resp?.data;
+                if (!ch) return;
+                const cName = ch.names?.zh || ch.names?.en || ch.names?.original || fallbackName;
+                for (const app of ch.appearances?.items || []) {
+                  const cv = app.voiceActors?.[0]?.names?.zh || app.voiceActors?.[0]?.names?.original || '';
+                  const label = cv ? `角色 · ${cName}（CV: ${cv}）` : `角色 · ${cName}`;
+                  addExpanded(app.subject, 'CHARACTER', label);
+                }
+              })
+              .catch(() => {})
+          );
+        }
+      }
+
+      if (expandTasks.length > 0) {
+        await Promise.all(expandTasks);
+      }
+
+      const items = [...bySubjectId.values()];
+      if (scope === 'person' || scope === 'character') {
+        items.sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || String(b.airDate || '').localeCompare(String(a.airDate || '')));
+      }
 
       return res.json({ success: true, count: items.length, data: items });
     } catch (error) {
