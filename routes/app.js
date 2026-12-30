@@ -106,12 +106,37 @@ function deriveSeasonGroup(airDate) {
   return `${y} · ${label}`;
 }
 
+export function deriveUnifiedWatchStatus({
+  explicitStatus = 0,
+  watchedCount = 0,
+  inProgressCount = 0,
+  totalEpisodes = 0,
+  airStatus = 'airing',
+} = {}) {
+  const status = typeof explicitStatus === 'number' ? explicitStatus : 0;
+  // Always honor explicit Dropped (-1)
+  if (status === -1) return -1;
+  // All episodes watched -> Completed (1)
+  if (totalEpisodes > 0 && watchedCount >= totalEpisodes) {
+    return 1;
+  }
+  // Has watched or half-watched episodes while still marked Not Watched (0) -> auto-promote
+  if (watchedCount > 0 || inProgressCount > 0) {
+    if (status === 0) {
+      return airStatus === 'finished' ? 3 : 2;
+    }
+  }
+  return status;
+}
+
 function summarizeUserProgress(colItem, episodes = []) {
   const epMap = colItem?.ep || {};
   const watchedEpisodeIds = [];
+  const inProgressEpisodeIds = [];
   const downloadMap = {};
   for (const [epId, state] of Object.entries(epMap)) {
     if (state?.watched) watchedEpisodeIds.push(epId);
+    else if (Number(state?.progress || 0) > 0) inProgressEpisodeIds.push(epId);
     if (state?.status !== undefined && state?.status !== null) {
       downloadMap[epId] = state.status;
     }
@@ -123,12 +148,16 @@ function summarizeUserProgress(colItem, episodes = []) {
   const watchedCount = mainIdSet.size > 0
     ? watchedEpisodeIds.filter((id) => mainIdSet.has(id)).length
     : watchedEpisodeIds.length;
+  const inProgressCount = mainIdSet.size > 0
+    ? inProgressEpisodeIds.filter((id) => mainIdSet.has(id)).length
+    : inProgressEpisodeIds.length;
 
   return {
     collected: Boolean(colItem?.collected),
     interested: Boolean(colItem?.interested),
     watchStatus: typeof colItem?.watchStatus === 'number' ? colItem.watchStatus : 0,
     watchedCount,
+    inProgressCount,
     watchedEpisodeIds,
     downloadMap,
     lastUpdate: colItem?.lastUpdate || null,
@@ -192,7 +221,13 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSiz
     finishedAir: airStatus === 'finished',
     collected: progress.collected,
     interested: progress.interested,
-    watchStatus: progress.watchStatus,
+    watchStatus: deriveUnifiedWatchStatus({
+      explicitStatus: progress.watchStatus,
+      watchedCount: progress.watchedCount,
+      inProgressCount: progress.inProgressCount,
+      totalEpisodes,
+      airStatus,
+    }),
     watchedCount: progress.watchedCount,
     lastUpdate: progress.lastUpdate,
     lastWatchedAt: progress.lastWatchedAt,
@@ -564,12 +599,15 @@ export function createAppRouter({
         .map((e) => {
           const epId = String(e.id);
           const epEntry = colItem?.ep?.[epId] || {};
+          const watched = Boolean(epEntry.watched);
+          const progress = watched ? 100 : Number(epEntry.progress || 0);
           return {
             id: epId,
             number: e.epNumber ?? e.sort ?? 0,
             title: e.names?.zh || e.names?.original || '',
             airDate: e.airDate || e.airdate || null,
-            watched: Boolean(epEntry.watched),
+            watched,
+            progress,
             watchedAt: epEntry.watchedAt || null,
             ...(admin ? { downloadStatus: epEntry.status ?? 0 } : {}),
           };
@@ -748,6 +786,7 @@ export function createAppRouter({
           customerId: storedCustomerId,
           statusType: 52,
           status: watched ? 1 : 0,
+          context: '',
           date: safeDate,
         },
       ];

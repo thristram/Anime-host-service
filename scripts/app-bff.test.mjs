@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApp } from '../app.js';
 import CustomerCollectionManager from '../lib/data_manager/CustomerCollectionManager.js';
-import { createAppRouter, resolveDefaultSeason } from '../routes/app.js';
+import { createAppRouter, deriveUnifiedWatchStatus, resolveDefaultSeason } from '../routes/app.js';
 
 function startTestServer(app) {
   return new Promise((resolve) => {
@@ -78,7 +78,34 @@ test('CustomerCollectionManager isolates statusType=52 watch progress from statu
   });
   assert.equal(item.collected, false);
   assert.equal(item.ep.ep_1.watched, true);
+  assert.equal(item.ep.ep_1.progress, 100);
   assert.equal(item.watchStatus, 2);
+
+  // Half-watched episode (statusType=52, status=2, context JSON progress)
+  manager.addCollectionItem({
+    contentType: 7,
+    contentId: 'ep_2',
+    refId: 'aks_subj_1',
+    customerId: 60000215,
+    statusType: 52,
+    status: 2,
+    context: JSON.stringify({ progress: 48.5 }),
+    date: '2026-02-13T00:00:00.000Z',
+  });
+  assert.equal(item.ep.ep_2.watched, false);
+  assert.equal(item.ep.ep_2.progress, 48.5);
+});
+
+test('deriveUnifiedWatchStatus unifies Trakt/episode progress with explicit watchStatus while respecting Dropped (-1)', () => {
+  // All episodes watched -> Watched (1), even if DB watchStatus was 0 or 2
+  assert.equal(deriveUnifiedWatchStatus({ explicitStatus: 0, watchedCount: 12, totalEpisodes: 12, airStatus: 'finished' }), 1);
+  assert.equal(deriveUnifiedWatchStatus({ explicitStatus: 2, watchedCount: 12, totalEpisodes: 12, airStatus: 'finished' }), 1);
+  // Partial watched on finished anime with status 0 -> Catch-up (3)
+  assert.equal(deriveUnifiedWatchStatus({ explicitStatus: 0, watchedCount: 4, totalEpisodes: 12, airStatus: 'finished' }), 3);
+  // Partial or half-watched on airing anime with status 0 -> Following (2)
+  assert.equal(deriveUnifiedWatchStatus({ explicitStatus: 0, watchedCount: 0, inProgressCount: 1, totalEpisodes: 12, airStatus: 'airing' }), 2);
+  // Explicit Dropped (-1) is NEVER overridden
+  assert.equal(deriveUnifiedWatchStatus({ explicitStatus: -1, watchedCount: 12, totalEpisodes: 12, airStatus: 'finished' }), -1);
 });
 
 test('resolveDefaultSeason applies 30-day lookahead boundary rules accurately', () => {

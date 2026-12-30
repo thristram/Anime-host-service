@@ -236,6 +236,21 @@ test('TraktProvider + SyncDispatcher map episodeOffset outbound and pull multi-s
       sentPayloads.push({ url, body: JSON.parse(opts.body) });
       return { ok: true, async json() { return { added: { episodes: 1 } }; } };
     }
+    if (String(url).includes('/sync/playback/episodes')) {
+      return {
+        ok: true,
+        async json() {
+          return [
+            {
+              progress: 52.4,
+              paused_at: '2026-01-21T10:00:00Z',
+              episode: { season: 1, number: 26 }, // Oshi no Ko S3 Ep 2 (offset 24) half-watched!
+              show: { ids: { tmdb: 203737 } },
+            },
+          ];
+        },
+      };
+    }
     if (String(url).includes('/sync/watched/shows')) {
       return {
         ok: true,
@@ -334,16 +349,35 @@ test('TraktProvider + SyncDispatcher map episodeOffset outbound and pull multi-s
   });
 
   const pullRes = await dispatcher.pullFromProvider('60000215', 'trakt');
-  assert.equal(pullRes.importedEpisodes, 2);
-  // Must resolve BOTH S1 Ep 1 and S3 Ep 1 (from Trakt E25 - offset 24)
+  assert.equal(pullRes.importedEpisodes, 3);
+  // Must resolve BOTH S1 Ep 1 and S3 Ep 1 (from Trakt E25 - offset 24) AND S3 Ep 2 half-watched playback (status=2, progress=52.4)
   assert.ok(writtenCollectionOps.some((o) => o.contentId === 'ep_s1_1' && o.refId === 'aks_oshi_s1' && o.statusType === 52 && o.status === 1));
   assert.ok(writtenCollectionOps.some((o) => o.contentId === 'ep_s3_1' && o.refId === 'aks_oshi_s3' && o.statusType === 52 && o.status === 1));
+  assert.ok(writtenCollectionOps.some((o) => o.contentId === 'ep_s3_2' && o.refId === 'aks_oshi_s3' && o.statusType === 52 && o.status === 2 && o.context.includes('52.4')));
+  // Must auto-unify watchStatus (statusType=50): S1 (1/1 eps) -> Watched (1), S3 (1/2 eps) -> Following (2)
+  assert.ok(writtenCollectionOps.some((o) => o.contentId === 'aks_oshi_s1' && o.statusType === 50 && o.status === 1));
+  assert.ok(writtenCollectionOps.some((o) => o.contentId === 'aks_oshi_s3' && o.statusType === 50 && (o.status === 2 || o.status === 3)));
   // Must NEVER write ADH download statusType=51
   assert.equal(writtenCollectionOps.some((o) => o.statusType === 51), false);
 
   // Fallback test: when Trakt /sync/watched/shows omits `seasons` (Trakt Discussion #775),
   // TraktProvider must automatically fall back to /sync/history/episodes and still reconcile episodes.
   const fallbackFetch = async (url) => {
+    if (String(url).includes('/sync/playback/episodes')) {
+      return {
+        ok: true,
+        async json() {
+          return [
+            {
+              progress: 52.4,
+              paused_at: '2026-01-21T10:00:00Z',
+              episode: { season: 1, number: 26 }, // Oshi no Ko S3 Ep 2 (offset 24) half-watched!
+              show: { ids: { tmdb: 203737 } },
+            },
+          ];
+        },
+      };
+    }
     if (String(url).includes('/sync/watched/shows')) {
       return {
         ok: true,
@@ -373,7 +407,8 @@ test('TraktProvider + SyncDispatcher map episodeOffset outbound and pull multi-s
     clientId: 't_cid',
     aksClient: mockAksClient,
   });
-  assert.equal(fallbackEvents.length, 2);
-  assert.ok(fallbackEvents.some((e) => e.aksEpisodeId === 'ep_s1_1'));
-  assert.ok(fallbackEvents.some((e) => e.aksEpisodeId === 'ep_s3_1'));
+  assert.equal(fallbackEvents.length, 3);
+  assert.ok(fallbackEvents.some((e) => e.aksEpisodeId === 'ep_s1_1' && e.watched === true));
+  assert.ok(fallbackEvents.some((e) => e.aksEpisodeId === 'ep_s3_1' && e.watched === true));
+  assert.ok(fallbackEvents.some((e) => e.aksEpisodeId === 'ep_s3_2' && e.watched === false && e.progress === 52.4));
 });
