@@ -185,29 +185,30 @@ Response:
 
 ## Cour App BFF (`/api/app`)
 
-### `GET /api/app/schedule?year=&season=`
+### `GET /api/app/schedule?year=&season=&sortBy=rank|score|airDate`
 Returns seasonal schedule grouped by weekday (`1=Mon..7=Sun`) merged with the caller's collection & episode watch state.
-- `year` range: `2010` .. `currentYear + 1`.
-- `season`: `winter | spring | summer | fall`.
+- `year` range: `2010` .. `currentYear + 1`; `season`: `winter | spring | summer | fall`.
 - If omitted, applies the **30-day lookahead default** (switches to the next season when `≤ 30` days remain in the current season).
+- Filters out year-only TBA placeholder entries (`YYYY-01-01` with 0 episodes and no broadcast time) from Winter schedules, exposes `originCountry` (`JP|CN|KR|US|UNKNOWN`) on every card, and emits `Server-Timing`.
 
 ### `GET /api/app/library`
-Returns all collected anime (`statusType=65`) hydrated with AKS metadata, summary counts (`total`, `watched`, `following`, `waiting`, `withdrawn`, `interested`), and `lastUpdate` / `lastWatchedAt`.
+Returns all collected anime (`statusType=65, status=1`) hydrated with AKS metadata, unified `watchStatus` (`deriveUnifiedWatchStatus`), summary counts (`total`, `watched`, `following`, `waiting`, `withdrawn`, `interested`), and `lastUpdate` / `lastWatchedAt`. Skips ADH `statusType=51` rows via `getCustomerWatchCollection()`.
 
-### `GET /api/app/anime/:aksSubjectId`
-Returns rich anime detail (synopsis, tags, characters + CV, staff, related anime series, main episodes with `watched` state from `statusType=52`).
+### `GET /api/app/anime/:aksSubjectId?workId=`
+Returns rich anime detail (synopsis, tags, characters + CV, staff, related anime series, main episodes with per-episode `aired: bool`, `watched: bool`, and `progress: 0..100` from `statusType=52`).
+- Optional `workId` query hint parallelizes AKS `getWork` alongside `getSubject` + MongoDB single-subject query.
 - For admin callers (`req.auth.isAdmin === true`), also includes `canViewDownloadProgress: true` and per-episode `downloadStatus` (`statusType=51`).
 
 ### `GET /api/app/search?q=&scope=all|anime|character|person&year=&season=`
-Searches across anime titles, characters, and voice actors/staff/studios, or browses by `year` + `season`.
+Runs `getCustomerWatchCollection()` in parallel with a single fast AKS `POST /v1/search` (`fallback: "local", fast: true, expandRelatedAnime: true`, 60s in-memory cache). Returns deduplicated `ANIME` cards with `matchType` and localized `matchLabel` (e.g., `动画制作 · MAPPA`, `声优 · 种崎敦美（芙莉莲）`, `角色 · 芙莉莲（CV: 种崎敦美）`), or browses by `year` + `season` when `q` is empty.
 
 ### `POST /api/app/progress/episode`
 Body: `{ "aksSubjectId": "...", "aksEpisodeId": "...", "episodeNumber": 1, "watched": true }`
-Writes `contentType=7, statusType=52` (isolated from ADH download `statusType=51`), auto-collects on `watched=true`, and fans out to connected external providers via `sync_outbox`.
+Resolves real AKS episode ID from `episodeNumber` when needed, writes `contentType=7, statusType=52, context=''` (isolated from ADH download `statusType=51`), ensures collection (`statusType=65, status=1`), and fans out to connected external providers via `sync_outbox`.
 
 ### `POST /api/app/progress/season`
 Body: `{ "aksSubjectId": "...", "watchStatus": 1, "markAllAiredWatched": false, "episodeIds": [] }`
-Writes `statusType=50` (`-1|0|1|2|3`), ensures collection, and fans out to connected external providers.
+Writes `statusType=50` (`-1|0|1|2|3`), ensures collection, and fans out to connected external providers. When `watchStatus === 1` (`已看完`) and `episodeIds` is empty, automatically fetches the anime's main episodes from AKS and marks all aired episodes watched (`statusType=52, status=1, context=''`).
 
 ### `POST /api/app/progress/download` *(Admin only)*
 Body: `{ "aksSubjectId": "...", "aksEpisodeId": "...", "status": 1 }` (`0|1|4`)
@@ -215,21 +216,24 @@ Updates ADH download state (`statusType=51`). Returns `403 ADMIN_REQUIRED` for n
 
 ---
 
-## External OAuth & Sync (`/api/integrations`)
+## External OAuth & Sync (`/api/integrations` + `/oauth/callback/:provider`)
 
 ### `GET /api/integrations/providers`
-Returns the dynamic list of registered OAuth providers (`id`, `displayName`, `configured`, `connected`, `status`, `username`, `capabilities`, `lastPullAt`, `lastPushAt`).
+Returns the dynamic list of registered OAuth providers (`id`, `displayName`, `configured`, `connected`, `status`, `username`, `capabilities`, `lastPullAt`, `lastPushAt`, `lastError`).
 
 ### `POST /api/integrations/:provider/authorize`
-Body: `{ "redirectUri": "cour://oauth-callback/trakt" }`
+Body: `{ "redirectUri": "https://ahs.thenoirclub.com/oauth/callback/trakt" }`
 Returns `{ authorizeUrl, state }` with short-lived MongoDB TTL state (and PKCE `S256` when enabled by the provider).
+
+### `GET /oauth/callback/:provider` *(Public HTTPS Trampoline)*
+Redirects provider callbacks (`?code=&state=&error=`) to the native iOS app scheme (`cour://oauth-callback/:provider?...`) for OAuth providers (such as Trakt) that require HTTPS redirect URIs.
 
 ### `POST /api/integrations/:provider/exchange`
 Body: `{ "code": "...", "state": "..." }`
-Validates state, exchanges authorization code, stores AES-256-GCM encrypted tokens, and triggers an initial background pull.
+Validates state, exchanges authorization code, stores AES-256-GCM encrypted tokens, and triggers an initial pull.
 
 ### `POST /api/integrations/sync` / `POST /api/integrations/:provider/sync`
-Pulls watched history from connected provider(s) into `statusType=52` (via AKS external ID + multi-season `episodeOffset` mapping) and flushes pending `sync_outbox` retries.
+Pulls watched history (paginated `/sync/watched/shows?extended=progress` + `/sync/history/episodes` fallback) and half-watched playback progress (`/sync/playback/episodes`) into `statusType=52`, auto-collects matched shows (`statusType=65`), reconciles `statusType=50`, and flushes pending `sync_outbox` retries.
 
 ### `DELETE /api/integrations/:provider`
 Revokes the token (best-effort) and removes the stored integration.

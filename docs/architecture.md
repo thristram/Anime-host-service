@@ -19,8 +19,10 @@ flowchart TB
     IDX["api/index.js"]
     APP["app.js (createApp)"]
     DB["config/database.js\n(globalThis Mongoose cache)"]
-    AUTH["middleware/oidcAuth.js\n(jose remote JWKS)"]
-    ROUTES["routes/\nanime.js | collection.js | downloads.js"]
+    AUTH["middleware/oidcAuth.js\n(jose JWKS + 5m IdentityLink cache)"]
+    ROUTES["routes/\nanime.js | collection.js | downloads.js | app.js | integrations.js"]
+    AKSCLI["lib/aks/aksClient.js\n(5m cache + 60s search cache)"]
+    SYNC["lib/integrations/\noauthEngine | traktProvider | syncDispatcher"]
   end
 
   subgraph Docker["Optional Standalone / Docker / Render"]
@@ -62,11 +64,18 @@ An Express middleware mounted at `/api` calls `await db.connect()` before any ro
 Per-user status records keyed by `(contentType, contentId, refId, customerId, statusType)`:
 - `contentType`: `2` (subject, `aks_subj_*`) or `7` (episode, `aks_ep_*`)
 - `statusType`:
-  - `65`: collected flag (`contentType=2`, `status=1`)
-  - `3`: interested flag (`contentType=2`, `status=1|0`)
-  - `50`: watch status (`contentType=2`)
-  - `51`: episode download/watch status (`contentType=7`)
+  - `65`: strict collected flag (`contentType=2`, `status=1` collected, `status=0` soft-uncollected)
+  - `3`: interested / liked flag (`contentType=2`, `status=1|0`)
+  - `50`: whole-season watch status (`contentType=2`: `0` 未看, `1` 已看完, `2` 追更中, `3` 养肥中/补番中, `-1` 已弃番)
+  - `51`: **ADH-only** episode download status (`contentType=7`: `0` none, `1` preferred, `4` non-preferred) — skipped by Cour `getCustomerWatchCollection()`
+  - `52`: **Cour-only** episode watch progress (`contentType=7`: `status=1` watched, `status=2` + `context={"progress": N}` half-watched, `status=0` unwatched)
+- Compound indexes: `{ customerId: 1, refId: 1 }` and `{ customerId: 1, statusType: 1 }` (pinned to Vercel `iad1` alongside Atlas `aws-use1`).
 - `customerId`: `Mixed` (preserves legacy numeric `60000215` alongside new string `usr_<24-hex>` IDs). `customerIdQuery()` matches `{ $in: [Number(id), id] }` for digit-only IDs.
+
+### `external_integrations`, `oauth_states`, `sync_outbox` (`models/ExternalIntegration.js`, `models/OAuthState.js`, `models/SyncOutbox.js`)
+- `external_integrations`: Unique `(customerId, provider)` storing AES-256-GCM encrypted `accessTokenEnc` / `refreshTokenEnc`, `expiresAt`, `tokenVersion`, `lastPullAt`, `lastPushAt`, `lastError`.
+- `oauth_states`: Short-lived (10 min TTL) PKCE `codeVerifier` + CSRF `state` records consumed atomically during code exchange.
+- `sync_outbox`: Durable outbound push retry queue with exponential backoff so third-party tracker errors never block local progress writes. See [ADR 0004](adr/0004-cour-bff-watch-progress-and-trakt-sync.md).
 
 > Legacy `statusType=66` subtitle rows were migrated into `anime_preferences.preferredSubtitle` via `scripts/migrate-anime-preferences.js`.
 

@@ -4,6 +4,17 @@ Completed items moved out of [`backlog.md`](backlog.md).
 
 ---
 
+## Cour Mobile BFF, Watch Progress Isolation (`statusType=52`), Trakt Sync & Performance *(Implemented & Verified in Production)*
+- Implemented isolated episode watch progress (`statusType=52`, including `status=2` partial playback progress) and strict collection contract (`statusType=65`, soft-uncollect, plus `scripts/backfill-collection-status.js`).
+- Implemented unified `watchStatus` reconciliation (`deriveUnifiedWatchStatus`), per-episode `aired` calculation (`computeEpisodeAiredMap`), and automatic aired-episode backfill in `POST /api/app/progress/season` when marking a season Completed without `episodeIds`.
+- Built provider-agnostic `OAuthClientEngine` (`lib/integrations/oauthEngine.js`), HTTPS callback trampoline (`GET /oauth/callback/:provider`), `sync_outbox` (`syncDispatcher.js`), and `TraktProvider` (with Discussion #775 pagination, `/sync/history/episodes` fallback, `/sync/playback/episodes` partial progress, AKS multi-season work resolution, and auto-collect).
+- Built `/api/app/*` BFF (`schedule`, `library`, `anime/:id`, `search`, `progress/episode`, `progress/season`, admin-gated `progress/download`) and `lib/aks/aksClient.js` (OAuth2 `client_credentials` + caller bearer forwarding + 5m cache + 60s search cache).
+- Switched `GET /api/app/search` to single-hop fast AKS Tantivy search (`fallback: "local", fast: true, expandRelatedAnime: true`) parallelized with MongoDB watch collection lookup.
+- Added compound MongoDB indexes (`{ customerId: 1, refId: 1 }`, `{ customerId: 1, statusType: 1 }`), pinned Vercel deployment to `iad1`, added 5m `IdentityLink` cache, and emitted `Server-Timing` diagnostics.
+- Verified with `18/18` tests in `npm test` (`scripts/app-bff.test.mjs`, `scripts/integrations.test.mjs`, etc.) and deployed live to `https://ahs.thenoirclub.com`. See [ADR 0004](adr/0004-cour-bff-watch-progress-and-trakt-sync.md).
+
+---
+
 ## Vercel Serverless Compatibility & Zero-AKS Cleanup *(Implemented & Verified)*
 - Deleted all unused legacy files and directories (`AKSHttpClient.js`, `AnimeManager.js`, `FileNameManagerBase.js`, `AnimeData.js`, `AnimeDownloadTask.js`, `AnimeEpisode.js`, `AnimeEpisodesManager.js`, `AnimeFile.js`, `enum.js`, `keywordHelper.js`, `uniqueIdHelper.js`, `models/Anime.js`, `migrate-to-aks*`, `shadow-*`, `GETTING_STARTED.md`, `certs/`, `uploads/`).
 - Rewrote `lib/helpers/fileHelper.js` to pure string/FNV-1a hash utilities with zero `fs`/`path` imports.
