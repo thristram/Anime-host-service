@@ -71,16 +71,58 @@ function resolveCoverUrl(images, externalRefs, { size = 'common' } = {}) {
   return null;
 }
 
-function computeAiredEpisodes(episodes, now = new Date()) {
-  if (!Array.isArray(episodes) || episodes.length === 0) return 0;
+function computeEpisodeAiredMap(episodes, { subject = null, now = new Date() } = {}) {
+  const airedMap = new Map();
+  if (!Array.isArray(episodes) || episodes.length === 0) return airedMap;
   const todayIso = now.toISOString().slice(0, 10);
-  return episodes.filter((ep) => {
-    const isMain = !ep.episodeType || String(ep.episodeType).toUpperCase() === 'MAIN' || ep.type === 0;
-    if (!isMain) return false;
-    if (!ep.airDate && !ep.airdate) return false;
-    const airStr = String(ep.airDate || ep.airdate).slice(0, 10);
-    return airStr <= todayIso;
-  }).length;
+  const main = episodes
+    .filter((ep) => !ep.episodeType || String(ep.episodeType).toUpperCase() === 'MAIN' || ep.type === 0)
+    .slice()
+    .sort((a, b) => Number(a.epNumber ?? a.sort ?? 0) - Number(b.epNumber ?? b.sort ?? 0));
+
+  // Determine whether the season as a whole has clearly finished airing even if some episodes lack airDate
+  const subjectAir = String(subject?.airDate || '').slice(0, 10);
+  const subjectStarted = Boolean(subjectAir && /^\d{4}-\d{2}-\d{2}$/.test(subjectAir) && subjectAir <= todayIso);
+  let subjectOldEnoughFinished = false;
+  if (subjectStarted && subject?.broadcast?.isOngoing !== true) {
+    const startMs = Date.parse(`${subjectAir}T00:00:00Z`);
+    if (Number.isFinite(startMs) && (now.getTime() - startMs) > 180 * 86400 * 1000) {
+      subjectOldEnoughFinished = true;
+    }
+  }
+  const seasonMarkedFinished = (subject?.broadcast?.isOngoing === false && subjectStarted) || subjectOldEnoughFinished;
+
+  // Find the highest index with an explicit airDate <= today so earlier sparse-date episodes are treated as aired
+  let lastExplicitlyAiredIdx = -1;
+  main.forEach((ep, idx) => {
+    const airStr = String(ep.airDate || ep.airdate || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(airStr) && airStr <= todayIso) {
+      lastExplicitlyAiredIdx = idx;
+    }
+  });
+
+  main.forEach((ep, idx) => {
+    const epId = String(ep.id);
+    const airStr = String(ep.airDate || ep.airdate || '').slice(0, 10);
+    let isAired = false;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(airStr)) {
+      isAired = airStr <= todayIso;
+    } else if (seasonMarkedFinished || idx < lastExplicitlyAiredIdx) {
+      isAired = true;
+    }
+    airedMap.set(epId, isAired);
+  });
+
+  return airedMap;
+}
+
+function computeAiredEpisodes(episodes, now = new Date(), subject = null) {
+  const airedMap = computeEpisodeAiredMap(episodes, { subject, now });
+  let count = 0;
+  for (const v of airedMap.values()) {
+    if (v) count += 1;
+  }
+  return count;
 }
 
 function deriveWeekday(subject) {
@@ -195,7 +237,7 @@ function deriveAirStatus(subject, { totalEpisodes, airedEpisodes, now = new Date
 function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSize = 'common' } = {}) {
   const progress = summarizeUserProgress(colItem, episodes);
   const totalEpisodes = Number(subject.totalEpisodes || episodes.length || 0);
-  const airedEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now);
+  const airedEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now, subject);
   const airStatus = deriveAirStatus(subject, { totalEpisodes, airedEpisodes, now });
   const displayTitle = subject.names?.zh || subject.names?.en || subject.names?.original || 'Unknown';
   const studioEdge = Array.isArray(subject.staff)
@@ -595,6 +637,7 @@ export function createAppRouter({
       res.set('Server-Timing', `subj;dur=${subjMs}, db;dur=${dbMs}, work;dur=${workMs}, series;dur=${seriesBatchMs}, total;dur=${totalMs}`);
       console.log(`⏱ GET /api/app/anime/${subjectId} total=${totalMs}ms (subj=${subjMs}ms db=${dbMs}ms work=${workMs}ms series=${seriesBatchMs}ms timedOut=${seriesTimedOut} hintedWork=${Boolean(hintedWorkResp)})`);
 
+      const episodeAiredMap = computeEpisodeAiredMap(episodes, { subject, now });
       const mainEpisodes = episodes
         .filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
         .map((e) => {
@@ -602,11 +645,13 @@ export function createAppRouter({
           const epEntry = colItem?.ep?.[epId] || {};
           const watched = Boolean(epEntry.watched);
           const progress = watched ? 100 : Number(epEntry.progress || 0);
+          const aired = baseCard.finishedAir ? true : Boolean(episodeAiredMap.get(epId));
           return {
             id: epId,
             number: e.epNumber ?? e.sort ?? 0,
             title: e.names?.zh || e.names?.original || '',
             airDate: e.airDate || e.airdate || null,
+            aired,
             watched,
             progress,
             watchedAt: epEntry.watchedAt || null,
@@ -979,15 +1024,48 @@ export function createAppRouter({
         });
         await preferenceManagerFactory().ensurePreferenceRecord(subjectId, {});
       }
-      if (markAllAiredWatched && Array.isArray(episodeIds)) {
-        for (const epId of episodeIds) {
+      let targetEpisodeIds = Array.isArray(episodeIds)
+        ? episodeIds.map((id) => String(id).trim()).filter(Boolean)
+        : [];
+      const shouldMarkWatched = (markAllAiredWatched || statusNum === 1) && statusNum === 1;
+
+      // When marking a season Completed from Library view (or when client didn't have episodes loaded),
+      // resolve all aired main episodes directly from AKS so every episode is marked watched in MongoDB.
+      if (shouldMarkWatched && targetEpisodeIds.length === 0 && typeof aksClient.getSubject === 'function') {
+        try {
+          const subjResp = await aksClient.getSubject(subjectId, {
+            include: ['episodes'],
+            refresh: 'snapshot',
+            bearerToken: resolveBearerToken(req),
+          });
+          const subj = subjResp?.data;
+          const allEps = Array.isArray(subj?.episodes) ? subj.episodes : [];
+          const airedMap = computeEpisodeAiredMap(allEps, { subject: subj, now });
+          const airedIds = [];
+          const allMainIds = [];
+          for (const ep of allEps) {
+            const isMain = !ep.episodeType || String(ep.episodeType).toUpperCase() === 'MAIN' || ep.type === 0;
+            if (!isMain || !ep.id) continue;
+            const idStr = String(ep.id);
+            allMainIds.push(idStr);
+            if (airedMap.get(idStr)) airedIds.push(idStr);
+          }
+          targetEpisodeIds = airedIds.length > 0 ? airedIds : allMainIds;
+        } catch (err) {
+          console.warn(`Season watched episode backfill skipped for ${subjectId}:`, err.message);
+        }
+      }
+
+      if (shouldMarkWatched && targetEpisodeIds.length > 0) {
+        for (const epId of targetEpisodeIds) {
           ops.push({
             contentType: 7,
-            contentId: String(epId),
+            contentId: epId,
             refId: subjectId,
             customerId: storedCustomerId,
             statusType: 52,
             status: 1,
+            context: '',
             date: now,
           });
         }

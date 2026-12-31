@@ -451,14 +451,18 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     const epByNumJson = await epByNumRes.json();
     assert.equal(epByNumJson.data.aksEpisodeId, 'ep_2');
 
-    // 8. Season status writes statusType=50 + triggers syncDispatcher
+    // 8. Season status writes statusType=50 + triggers syncDispatcher (and backfills aired episodes when episodeIds is empty)
+    const beforeBackfillLen = recordedUpdates.length;
     const seasonRes = await fetch(`${baseUrl}/api/app/progress/season`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ aksSubjectId: mockSubject.id, watchStatus: 1, markAllAiredWatched: true, episodeIds: ['ep_1', 'ep_2'] }),
+      body: JSON.stringify({ aksSubjectId: mockSubject.id, watchStatus: 1, markAllAiredWatched: true, episodeIds: [] }),
     });
     assert.equal(seasonRes.status, 200);
     assert.equal(recordedSyncs.length, 3);
+    const backfillUpdates = recordedUpdates.slice(beforeBackfillLen).filter((u) => u.statusType === 52 && u.status === 1);
+    assert.deepEqual(backfillUpdates.map((u) => u.contentId).sort(), ['ep_1', 'ep_2']);
+    assert.equal(nonAdminDetail.data.episodes[0].aired, true);
   } finally {
     await new Promise((r) => server.close(r));
   }
