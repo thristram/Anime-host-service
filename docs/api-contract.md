@@ -194,9 +194,8 @@ Returns seasonal schedule grouped by weekday (`1=Mon..7=Sun`) merged with the ca
 ### `GET /api/app/library`
 Returns all collected anime (`statusType=65, status=1`) hydrated with AKS metadata, unified `watchStatus` (`deriveUnifiedWatchStatus`), summary counts (`total`, `watched`, `following`, `waiting`, `withdrawn`, `interested`), and `lastUpdate` / `lastWatchedAt`. Skips ADH `statusType=51` rows via `getCustomerWatchCollection()`.
 
-### `GET /api/app/anime/:aksSubjectId?workId=`
-Returns rich anime detail (synopsis, tags, characters + CV, staff, related anime series, main episodes with per-episode `aired: bool`, `watched: bool`, and `progress: 0..100` from `statusType=52`).
-- Optional `workId` query hint parallelizes AKS `getWork` alongside `getSubject` + MongoDB single-subject query.
+### `GET /api/app/anime/:aksSubjectId`
+Returns rich anime detail (synopsis, tags, characters + CV, staff, related anime series with covers, main episodes with per-episode `aired: bool`, `watched: bool`, and `progress: 0..100` from `statusType=52`) in a single AKS hop (`include=episodes,characters,staff,workMembers&refresh=snapshot`) parallelized with single-subject MongoDB lookup.
 - For admin callers (`req.auth.isAdmin === true`), also includes `canViewDownloadProgress: true` and per-episode `downloadStatus` (`statusType=51`).
 
 ### `GET /api/app/search?q=&scope=all|anime|character|person&year=&season=`

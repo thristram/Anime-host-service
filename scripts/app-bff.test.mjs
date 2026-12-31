@@ -213,7 +213,21 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     async getSubject(id) {
       if (id === tbaPlaceholderSubject.id) return { data: tbaPlaceholderSubject };
       if (id === archiveSnapshotSubject.id) return { data: archiveSnapshotSubject };
-      return { data: mockSubject };
+      return {
+        data: {
+          ...mockSubject,
+          workMembers: [
+            {
+              subjectId: mockSubject.id,
+              mediaType: 'ANIME',
+              names: mockSubject.names,
+              format: 'TV',
+              airDate: '2026-01-16',
+              externalRefs: [{ provider: 'bangumi', entityType: 'subject', externalId: '400602' }],
+            },
+          ],
+        },
+      };
     },
     async getWork() {
       workFetchCount += 1;
@@ -370,17 +384,18 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(libJson.data.summary.total, 1);
     assert.equal(libJson.data.summary.following, 1);
 
-    // 4. Detail for NON-ADMIN must NOT leak downloadStatus, uses single-subject DB query + parallel hinted workId
+    // 4. Detail for NON-ADMIN must NOT leak downloadStatus, uses single-subject DB query + single-hop inline workMembers (0 getWork calls!)
     currentIsAdmin = false;
     const fullBeforeDetail = fullCollectionFetchCount;
     const singleBeforeDetail = singleSubjectCollectionFetchCount;
     const workBeforeDetail = workFetchCount;
     const nonAdminDetail = await (
-      await fetch(`${baseUrl}/api/app/anime/${mockSubject.id}?workId=${mockSubject.workId}`)
+      await fetch(`${baseUrl}/api/app/anime/${mockSubject.id}`)
     ).json();
     assert.equal(fullCollectionFetchCount, fullBeforeDetail);
     assert.equal(singleSubjectCollectionFetchCount, singleBeforeDetail + 1);
-    assert.equal(workFetchCount, workBeforeDetail + 1);
+    assert.equal(workFetchCount, workBeforeDetail);
+    assert.equal(nonAdminDetail.data.series[0].coverUrl, 'https://api.bgm.tv/v0/subjects/400602/image?type=common');
     assert.equal(nonAdminDetail.data.canViewDownloadProgress, false);
     assert.equal('downloadStatus' in nonAdminDetail.data.episodes[0], false);
     assert.equal(nonAdminDetail.data.characters[0].cv, '种崎敦美');

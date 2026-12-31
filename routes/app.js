@@ -527,10 +527,9 @@ export function createAppRouter({
       const t0 = Date.now();
       const now = nowProvider();
       const bearerToken = resolveBearerToken(req);
-      const hintedWorkId = String(req.query.workId || '').trim();
       const manager = collectionManagerFactory();
 
-      // Single-subject MongoDB query (~12 rows instead of ~4,500!) + parallel AKS subject & work fetch
+      // Single-subject MongoDB query (~12 rows) + single-hop AKS subject fetch (episodes, characters, staff, workMembers with externalRefs)
       const loadSubjectCollection = typeof manager.getCustomerSubjectCollection === 'function'
         ? () => manager.getCustomerSubjectCollection(customerId, subjectId)
         : () => manager.getCustomerAnimeCollection(customerId).then((m) => m[subjectId] || null);
@@ -538,31 +537,17 @@ export function createAppRouter({
       let subjMs = 0;
       let dbMs = 0;
       let workMs = 0;
-      let seriesBatchMs = 0;
-      let seriesTimedOut = false;
 
-      const [subjResp, colItem, hintedWorkResp] = await Promise.all([
+      const [subjResp, colItem] = await Promise.all([
         (async () => {
           const s0 = Date.now();
-          // Use AKS /v1/subjects/batch snapshot fast-path (parallel tokio::try_join! against remote Postgres, ~2x faster than single getSubject)
-          // and omit redundant `work` include since we already fetch /v1/works/:workId in parallel.
-          const batchResp = await aksClient.batchSubjects([subjectId], {
-            include: ['episodes', 'characters', 'staff'],
+          const r = await aksClient.getSubject(subjectId, {
+            include: ['episodes', 'characters', 'staff', 'workMembers'],
             refresh: 'snapshot',
             bearerToken,
           });
-          const redirectedId = batchResp?.data?.redirects?.[subjectId];
-          let subjectData = batchResp?.data?.items?.[subjectId] || (redirectedId ? batchResp?.data?.items?.[redirectedId] : null);
-          if (!subjectData) {
-            const fallbackResp = await aksClient.getSubject(subjectId, {
-              include: ['episodes', 'characters', 'staff'],
-              refresh: 'snapshot',
-              bearerToken,
-            });
-            subjectData = fallbackResp?.data || null;
-          }
           subjMs = Date.now() - s0;
-          return { data: subjectData };
+          return r;
         })(),
         (async () => {
           const d0 = Date.now();
@@ -570,14 +555,6 @@ export function createAppRouter({
           dbMs = Date.now() - d0;
           return r;
         })(),
-        hintedWorkId
-          ? (async () => {
-              const w0 = Date.now();
-              const r = await aksClient.getWork(hintedWorkId, { bearerToken }).catch(() => null);
-              workMs = Date.now() - w0;
-              return r;
-            })()
-          : Promise.resolve(null),
       ]);
 
       const subject = subjResp?.data;
@@ -589,53 +566,36 @@ export function createAppRouter({
       const baseCard = shapeCard(subject, colItem, { episodes, now, coverSize: 'large' });
       const admin = isAdminCaller(req);
 
-      // Hydrate Work series members (reuses parallel hintedWorkResp when available!)
-      let series = [];
-      if (subject.workId) {
+      // Prefer inline workMembers (includes bgm_id externalRefs for instant cover URLs, 0 extra HTTP hops);
+      // fall back to getWork only when talking to a legacy AKS snapshot without workMembers.
+      let rawMembers = Array.isArray(subject.workMembers) ? subject.workMembers : null;
+      if (!rawMembers && subject.workId) {
         try {
-          let workResp = hintedWorkResp && subject.workId === hintedWorkId ? hintedWorkResp : null;
-          if (!workResp) {
-            const w0 = Date.now();
-            workResp = await aksClient.getWork(subject.workId, { bearerToken });
-            workMs = Date.now() - w0;
-          }
-          const animeMembers = (workResp?.data?.members || []).filter((m) => m.mediaType === 'ANIME').slice(0, 12);
-          const missingCoverIds = animeMembers
-            .filter((m) => !m.images && !m.externalRefs?.length)
-            .map((m) => m.subjectId)
-            .filter(Boolean);
-          let memberCovers = {};
-          if (missingCoverIds.length > 0) {
-            const sb0 = Date.now();
-            const batch = await Promise.race([
-              aksClient.batchSubjects(missingCoverIds, { include: [], refresh: 'snapshot', bearerToken }),
-              new Promise((resolve) => setTimeout(() => {
-                seriesTimedOut = true;
-                resolve({ data: { items: {} } });
-              }, 400)),
-            ]);
-            seriesBatchMs = Date.now() - sb0;
-            memberCovers = batch?.data?.items || {};
-          }
-          series = animeMembers.map((m) => ({
-            id: m.subjectId,
-            title: m.names?.zh || m.names?.en || m.names?.original || '',
-            format: m.format || 'TV',
-            airDate: m.airDate || null,
-            coverUrl: resolveCoverUrl(
-              m.images || memberCovers[m.subjectId]?.images,
-              m.externalRefs?.length ? m.externalRefs : memberCovers[m.subjectId]?.externalRefs,
-              { size: 'common' }
-            ),
-            isCurrent: m.subjectId === subject.id,
-          }));
+          const w0 = Date.now();
+          const workResp = await aksClient.getWork(subject.workId, { bearerToken });
+          workMs = Date.now() - w0;
+          rawMembers = workResp?.data?.members || [];
         } catch (err) {
-          console.warn('Work series hydration skipped:', err.message);
+          console.warn('Work series fallback skipped:', err.message);
+          rawMembers = [];
         }
       }
+
+      const series = (rawMembers || [])
+        .filter((m) => m.mediaType === 'ANIME')
+        .slice(0, 12)
+        .map((m) => ({
+          id: m.subjectId,
+          title: m.names?.zh || m.names?.en || m.names?.original || '',
+          format: m.format || 'TV',
+          airDate: m.airDate || null,
+          coverUrl: resolveCoverUrl(m.images, m.externalRefs, { size: 'common' }),
+          isCurrent: m.subjectId === subject.id,
+        }));
+
       const totalMs = Date.now() - t0;
-      res.set('Server-Timing', `subj;dur=${subjMs}, db;dur=${dbMs}, work;dur=${workMs}, series;dur=${seriesBatchMs}, total;dur=${totalMs}`);
-      console.log(`⏱ GET /api/app/anime/${subjectId} total=${totalMs}ms (subj=${subjMs}ms db=${dbMs}ms work=${workMs}ms series=${seriesBatchMs}ms timedOut=${seriesTimedOut} hintedWork=${Boolean(hintedWorkResp)})`);
+      res.set('Server-Timing', `subj;dur=${subjMs}, db;dur=${dbMs}, work;dur=${workMs}, total;dur=${totalMs}`);
+      console.log(`⏱ GET /api/app/anime/${subjectId} total=${totalMs}ms (subj=${subjMs}ms db=${dbMs}ms work=${workMs}ms series=${series.length})`);
 
       const episodeAiredMap = computeEpisodeAiredMap(episodes, { subject, now });
       const mainEpisodes = episodes
