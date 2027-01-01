@@ -422,7 +422,7 @@ export function createAppRouter({
               groupBy: 'WEEKDAY',
               sortBy: aksSortBy,
               includeNsfw: false,
-              limit: 120,
+              limit: 200,
             },
             { bearerToken }
           );
