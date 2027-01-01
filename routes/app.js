@@ -47,14 +47,33 @@ function normalizeHttpsUrl(url) {
   return s;
 }
 
+function normalizeBangumiCoverTier(url, size) {
+  const httpsUrl = normalizeHttpsUrl(url);
+  if (!httpsUrl) return null;
+  // Bangumi legacy `/pic/cover/c/` is only 150px wide (9KB) and looks very blurry on Retina cards.
+  // Normalize `lain.bgm.tv` cover paths to explicit width tiers:
+  // - `common` -> `r/400/pic/cover/l/...` (400px, ~40KB, compact list strips)
+  // - `medium` -> `r/800/pic/cover/l/...` (800px, ~135KB, crisp schedule & detail cards, 1 tier below original `large`)
+  // - `large`  -> `r/800/pic/cover/l/...` (800px; or original when needed)
+  const bgmMatch = httpsUrl.match(/^https:\/\/lain\.bgm\.tv\/(?:r\/\d+\/)?pic\/cover\/[lcmsg]\/(.+)$/i);
+  if (bgmMatch) {
+    const relPath = bgmMatch[1];
+    const width = size === 'common' ? 400 : 800;
+    return `https://lain.bgm.tv/r/${width}/pic/cover/l/${relPath}`;
+  }
+  return httpsUrl;
+}
+
 function resolveCoverUrl(images, externalRefs, { size = 'common' } = {}) {
-  if (typeof images === 'string' && images) return normalizeHttpsUrl(images);
+  if (typeof images === 'string' && images) return normalizeBangumiCoverTier(images, size);
   if (images && typeof images === 'object') {
     const ordered = size === 'large'
       ? [images.large, images.medium, images.common, images.small]
-      : [images.common, images.medium, images.large, images.small];
+      : size === 'medium'
+        ? [images.medium, images.large, images.common, images.small]
+        : [images.common, images.medium, images.large, images.small];
     const url = ordered.find((u) => typeof u === 'string' && u.trim().length > 0);
-    if (url) return normalizeHttpsUrl(url);
+    if (url) return normalizeBangumiCoverTier(url, size);
   }
   const bgmRef = (externalRefs || []).find(
     (ref) =>
@@ -64,8 +83,8 @@ function resolveCoverUrl(images, externalRefs, { size = 'common' } = {}) {
       ref.externalId
   );
   if (bgmRef) {
-    // Use `common` (400px, ~50KB) for fast mobile list cards and `medium` (800px, ~160KB) for crisp Retina detail headers
-    const bgmType = size === 'large' ? 'medium' : 'common';
+    // `common` = 400px (~40KB) for compact list strips; `medium` = 800px (~135KB, one tier below original `large`) for Schedule & Detail
+    const bgmType = size === 'common' ? 'common' : 'medium';
     return `https://api.bgm.tv/v0/subjects/${encodeURIComponent(String(bgmRef.externalId))}/image?type=${bgmType}`;
   }
   return null;
@@ -481,7 +500,7 @@ export function createAppRouter({
           if (requestedSeason === 'winter' && isYearOnlyPlaceholder(mergedSubj, episodes, now)) {
             return null;
           }
-          const card = shapeCard(mergedSubj, colMap[baseSubj.id], { episodes, now });
+          const card = shapeCard(mergedSubj, colMap[baseSubj.id], { episodes, now, coverSize: 'medium' });
           byWeekday[card.weekday]?.push(card);
           return card;
         })

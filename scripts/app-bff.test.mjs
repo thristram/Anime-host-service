@@ -360,9 +360,9 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(schedJson.data.byWeekday['5'][0].studio, 'MADHOUSE');
     // Year-only TBA placeholder (2027-01-01, 0 eps, no broadcastTime) must be filtered out of Winter schedule
     assert.equal(schedJson.data.items.some((i) => i.id === tbaPlaceholderSubject.id), false);
-    // Archive snapshot with images=null must fall back to fast Bangumi common (400px) cover URL
+    // Schedule uses 800px `medium` tier (one step below original `large`) so hero & bento cards stay sharp
     const archiveCard = schedJson.data.items.find((i) => i.id === archiveSnapshotSubject.id);
-    assert.equal(archiveCard?.coverUrl, 'https://api.bgm.tv/v0/subjects/543210/image?type=common');
+    assert.equal(archiveCard?.coverUrl, 'https://api.bgm.tv/v0/subjects/543210/image?type=medium');
 
     // Detail for future TBA anime must show airStatus='upcoming' (NOT finishedAir=true), match 'Animation Work' studio,
     // and use fast Bangumi medium (800px) cover URL
