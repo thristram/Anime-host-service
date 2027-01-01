@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import express from 'express';
 import { createApp } from '../app.js';
 import CustomerCollectionManager from '../lib/data_manager/CustomerCollectionManager.js';
 import { createAppRouter, deriveUnifiedWatchStatus, resolveDefaultSeason } from '../routes/app.js';
@@ -478,6 +479,128 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     const backfillUpdates = recordedUpdates.slice(beforeBackfillLen).filter((u) => u.statusType === 52 && u.status === 1);
     assert.deepEqual(backfillUpdates.map((u) => u.contentId).sort(), ['ep_1', 'ep_2']);
     assert.equal(nonAdminDetail.data.episodes[0].aired, true);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('/api/app/library & /api/app/anime honor AKS airStatus=FINISHED and mainEpisodeCount over SP-inflated totalEpisodes', async () => {
+  const miniDragonEpisodes = [
+    ...Array.from({ length: 13 }, (_, idx) => ({
+      id: `ep_main_${idx + 1}`,
+      epNumber: idx + 1,
+      episodeType: 'MAIN',
+      airDate: '2021-06-30',
+      names: { original: `EP ${idx + 1}` },
+    })),
+    ...Array.from({ length: 8 }, (_, idx) => ({
+      id: `ep_sp_${idx + 1}`,
+      epNumber: idx + 1,
+      episodeType: 'SP',
+      airDate: '2022-01-19',
+      names: { original: `SP ${idx + 1}` },
+    })),
+  ];
+
+  const miniDragonSubject = {
+    id: 'aks_subj_minidora',
+    workId: 'aks_work_dragonmaid',
+    mediaType: 'ANIME',
+    format: 'WEB',
+    names: { zh: '迷你龙小剧场', original: 'ミニドラ' },
+    airDate: '2021-04-07',
+    totalEpisodes: 21, // Bangumi wiki eps = 13 MAIN + 8 SP
+    mainEpisodeCount: 13,
+    airedEpisodeCount: 13,
+    score: 7.0,
+    rank: 2619,
+    broadcast: {
+      originCountry: 'JP',
+      broadcastWeekday: 3,
+      endDate: '2021-08-25',
+      isOngoing: false,
+      airStatus: 'FINISHED',
+    },
+    externalRefs: [{ provider: 'bangumi', entityType: 'subject', externalId: '332570' }],
+    episodes: miniDragonEpisodes,
+    characters: [],
+    staff: [],
+    workMembers: [],
+  };
+
+  const epProgress = {};
+  for (let i = 1; i <= 13; i += 1) {
+    epProgress[`ep_main_${i}`] = { watched: true, progress: 100 };
+  }
+
+  const mockAks = {
+    async batchSubjects() {
+      return { data: { items: { [miniDragonSubject.id]: miniDragonSubject } } };
+    },
+    async getSubject() {
+      return { data: miniDragonSubject };
+    },
+  };
+
+  const mockColManager = {
+    async getCustomerWatchCollection() {
+      return {
+        [miniDragonSubject.id]: {
+          contentId: miniDragonSubject.id,
+          collected: true,
+          interested: false,
+          watchStatus: 1,
+          ep: epProgress,
+        },
+      };
+    },
+    async getCustomerSubjectCollection() {
+      return {
+        contentId: miniDragonSubject.id,
+        collected: true,
+        interested: false,
+        watchStatus: 1,
+        ep: epProgress,
+      };
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.customerId = 'usr_test_finished';
+    req.auth = { isAdmin: false };
+    next();
+  });
+  app.use(
+    '/api/app',
+    createAppRouter({
+      aksClient: mockAks,
+      collectionManagerFactory: () => mockColManager,
+      nowProvider: () => new Date('2027-01-01T00:00:00Z'),
+    })
+  );
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const lib = await (await fetch(`${baseUrl}/api/app/library`)).json();
+    const card = lib.data.items[0];
+    assert.equal(card.airStatus, 'finished');
+    assert.equal(card.finishedAir, true);
+    assert.equal(card.totalEpisodes, 13);
+    assert.equal(card.airedEpisodes, 13);
+    assert.equal(card.watchedCount, 13);
+    assert.equal(card.watchStatus, 1);
+    assert.equal(card.airDate, '2021-04-07');
+
+    const detail = await (await fetch(`${baseUrl}/api/app/anime/${miniDragonSubject.id}`)).json();
+    assert.equal(detail.data.airStatus, 'finished');
+    assert.equal(detail.data.finishedAir, true);
+    assert.equal(detail.data.totalEpisodes, 13);
+    assert.equal(detail.data.episodes.length, 13);
   } finally {
     await new Promise((r) => server.close(r));
   }

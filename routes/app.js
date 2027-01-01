@@ -141,11 +141,15 @@ function deriveWeekday(subject) {
 function deriveSeasonGroup(airDate) {
   if (!airDate) return '未知季度';
   const m = String(airDate).match(/^(\d{4})-(\d{2})/);
-  if (!m) return '未知季度';
-  const y = m[1];
-  const month = Number(m[2]);
-  const label = month <= 3 ? '冬季' : month <= 6 ? '春季' : month <= 9 ? '夏季' : '秋季';
-  return `${y} · ${label}`;
+  if (m) {
+    const y = m[1];
+    const month = Number(m[2]);
+    const label = month <= 3 ? '冬季' : month <= 6 ? '春季' : month <= 9 ? '夏季' : '秋季';
+    return `${y} · ${label}`;
+  }
+  const yOnly = String(airDate).match(/^(\d{4})$/);
+  if (yOnly) return `${yOnly[1]} 年`;
+  return '未知季度';
 }
 
 export function deriveUnifiedWatchStatus({
@@ -209,6 +213,7 @@ function summarizeUserProgress(colItem, episodes = []) {
 
 function isYearOnlyPlaceholder(subject, episodes = [], now = new Date()) {
   const air = String(subject?.airDate || '').trim();
+  if (/^\d{4}$/.test(air)) return true;
   if (!/^\d{4}-01-01$/.test(air)) return false;
   const totalEps = Number(subject?.totalEpisodes || 0);
   const hasBroadcastTime = Boolean(subject?.broadcast?.broadcastTime);
@@ -222,23 +227,72 @@ function isYearOnlyPlaceholder(subject, episodes = [], now = new Date()) {
   return totalEps === 0 && (air > todayIso || episodes.length === 0);
 }
 
-function deriveAirStatus(subject, { totalEpisodes, airedEpisodes, now = new Date() }) {
+function deriveAirStatus(subject, { totalEpisodes, mainEpisodeCount = 0, airedEpisodes, now = new Date() }) {
+  // 1. Trust AKS authoritative broadcast.airStatus as source of truth whenever provided.
+  const aksStatus = String(subject?.broadcast?.airStatus || '').toUpperCase();
+  if (aksStatus === 'UPCOMING') return 'upcoming';
+  if (aksStatus === 'FINISHED') return 'finished';
+  if (aksStatus === 'AIRING') return 'airing';
+
+  // 2. Fallback heuristic (for mocks or legacy AKS snapshots without airStatus).
   const todayIso = now.toISOString().slice(0, 10);
-  const air = String(subject?.airDate || '').slice(0, 10);
-  if (air && air > todayIso) return 'upcoming';
+  const rawAir = String(subject?.airDate || '').trim();
+  const air = rawAir.slice(0, 10);
+  if (/^\d{4}$/.test(rawAir)) {
+    const yr = Number(rawAir);
+    if (yr > now.getUTCFullYear() || (yr === now.getUTCFullYear() && totalEpisodes === 0 && airedEpisodes === 0)) {
+      return 'upcoming';
+    }
+  } else if (/^\d{4}-\d{2}$/.test(rawAir)) {
+    if (rawAir > todayIso.slice(0, 7)) return 'upcoming';
+  } else if (air && air > todayIso) {
+    return 'upcoming';
+  }
+
+  const formatUpper = String(subject?.format || '').toUpperCase();
+  const isSingleRelease = formatUpper === 'MOVIE' || formatUpper === 'OVA' || formatUpper === 'MUSIC_VIDEO';
+  if (isSingleRelease && air && air <= todayIso) return 'finished';
+
   if (totalEpisodes === 0 && airedEpisodes === 0 && subject?.broadcast?.isOngoing === false) {
     return air && air >= todayIso.slice(0, 4) ? 'upcoming' : 'finished';
   }
-  if (subject?.broadcast?.isOngoing === true) return 'airing';
-  if (totalEpisodes > 0 && airedEpisodes < totalEpisodes) return 'airing';
+  if (subject?.broadcast?.isOngoing === true && !isSingleRelease) return 'airing';
+
+  // Respect broadcast.endDate in the past so SP-inflated totalEpisodes never marks finished anime as airing.
+  const endDate = String(subject?.broadcast?.endDate || '').slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate < todayIso) {
+    return 'finished';
+  }
+
+  const effectiveTarget = mainEpisodeCount > 0 && endDate && endDate < todayIso
+    ? mainEpisodeCount
+    : totalEpisodes;
+  if (effectiveTarget > 0 && airedEpisodes < effectiveTarget) return 'airing';
   return 'finished';
 }
 
 function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSize = 'common' } = {}) {
   const progress = summarizeUserProgress(colItem, episodes);
-  const totalEpisodes = Number(subject.totalEpisodes || episodes.length || 0);
-  const airedEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now, subject);
-  const airStatus = deriveAirStatus(subject, { totalEpisodes, airedEpisodes, now });
+  const mainEpisodes = Array.isArray(episodes)
+    ? episodes.filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
+    : [];
+  const mainEpisodeCount = Number(subject.mainEpisodeCount || mainEpisodes.length || 0);
+  const rawTotalEpisodes = Number(subject.totalEpisodes || mainEpisodeCount || 0);
+  const rawAiredEpisodes = subject.airedEpisodeCount ?? computeAiredEpisodes(episodes, now, subject);
+  const airStatus = deriveAirStatus(subject, {
+    totalEpisodes: rawTotalEpisodes,
+    mainEpisodeCount,
+    airedEpisodes: rawAiredEpisodes,
+    now,
+  });
+  // For finished anime, prefer authoritative MAIN episode count so Bangumi SP/OVA-inflated
+  // `totalEpisodes` (e.g. 11 MAIN + 1 OVA = 12, or 13 MAIN + 8 SP = 21) never prevents 100% progress.
+  const totalEpisodes = airStatus === 'finished' && mainEpisodeCount > 0
+    ? mainEpisodeCount
+    : Math.max(rawTotalEpisodes, mainEpisodeCount);
+  const airedEpisodes = airStatus === 'finished' && totalEpisodes > 0
+    ? totalEpisodes
+    : (totalEpisodes > 0 ? Math.min(rawAiredEpisodes, totalEpisodes) : rawAiredEpisodes);
   const displayTitle = subject.names?.zh || subject.names?.en || subject.names?.original || 'Unknown';
   const studioEdge = Array.isArray(subject.staff)
     ? subject.staff.find((s) => /动画制作|animation production|animation work|studio|anime_production/i.test(String(s.roleLabel || s.roleCode || s.role || s.position || '')))
@@ -259,7 +313,7 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSiz
     rank: subject.rank ?? null,
     studio: studioEdge?.person?.names?.zh || studioEdge?.person?.names?.en || studioEdge?.person?.names?.original || studioEdge?.name || '',
     totalEpisodes,
-    airedEpisodes: totalEpisodes > 0 ? Math.min(airedEpisodes, totalEpisodes) : airedEpisodes,
+    airedEpisodes,
     airStatus,
     finishedAir: airStatus === 'finished',
     collected: progress.collected,
