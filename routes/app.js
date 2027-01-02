@@ -419,6 +419,101 @@ function shapeCard(
   };
 }
 
+function isValidHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+const PUBLIC_EXTERNAL_SITES = [
+  {
+    site: 'bangumi',
+    label: 'Bangumi',
+    fallbackUrl: (id) => `https://bgm.tv/subject/${encodeURIComponent(id)}`,
+  },
+  {
+    site: 'tmdb',
+    label: 'TMDB',
+    fallbackUrl: (id, entityType) => {
+      const kind = String(entityType || '').toLowerCase() === 'movie' ? 'movie' : 'tv';
+      return `https://www.themoviedb.org/${kind}/${encodeURIComponent(id)}`;
+    },
+  },
+  {
+    site: 'anilist',
+    label: 'AniList',
+    fallbackUrl: (id) => `https://anilist.co/anime/${encodeURIComponent(id)}`,
+  },
+  {
+    site: 'mal',
+    label: 'MyAnimeList',
+    fallbackUrl: (id) => `https://myanimelist.net/anime/${encodeURIComponent(id)}`,
+  },
+  {
+    site: 'anidb',
+    label: 'AniDB',
+    fallbackUrl: (id) => `https://anidb.net/anime/${encodeURIComponent(id)}`,
+  },
+];
+
+function externalRefRank(status) {
+  switch (String(status || '').toUpperCase()) {
+    case 'MANUAL_PINNED': return 3;
+    case 'AUTO_VERIFIED': return 2;
+    case 'CANDIDATE': return 1;
+    default: return 1;
+  }
+}
+
+export function buildExternalLinks(subject) {
+  const refs = Array.isArray(subject?.externalRefs) ? subject.externalRefs : [];
+  const bestBySite = new Map();
+
+  for (const ref of refs) {
+    if (!ref || String(ref.mappingStatus || '').toUpperCase() === 'REJECTED') continue;
+    const provider = String(ref.provider || '').trim().toLowerCase();
+    const spec = PUBLIC_EXTERNAL_SITES.find((s) => s.site === provider);
+    if (!spec) continue;
+
+    const extId = String(ref.externalId || '').trim();
+    const candidateUrl = isValidHttpUrl(ref.url)
+      ? String(ref.url).trim()
+      : (extId ? spec.fallbackUrl(extId, ref.entityType) : '');
+    if (!isValidHttpUrl(candidateUrl)) continue;
+
+    const rank = externalRefRank(ref.mappingStatus);
+    const prev = bestBySite.get(spec.site);
+    if (!prev || rank > prev.rank) {
+      bestBySite.set(spec.site, {
+        site: spec.site,
+        label: spec.label,
+        url: candidateUrl,
+        rank,
+      });
+    }
+  }
+
+  const out = [];
+  for (const spec of PUBLIC_EXTERNAL_SITES) {
+    const hit = bestBySite.get(spec.site);
+    if (hit) {
+      out.push({ site: hit.site, label: hit.label, url: hit.url });
+    }
+  }
+
+  const official = String(subject?.officialWebsite || '').trim();
+  if (isValidHttpUrl(official)) {
+    out.push({ site: 'official', label: '官网', url: official });
+  }
+
+  return out;
+}
+
 export function createAppRouter({
   aksClient = aksDefaultClient,
   collectionManagerFactory = () => new CustomerCollectionManager(),
@@ -785,6 +880,8 @@ export function createAppRouter({
         name: edge.person?.names?.zh || edge.person?.names?.en || edge.person?.names?.original || edge.name || '',
       }));
 
+      const externalLinks = buildExternalLinks(subject);
+
       return res.json({
         success: true,
         data: {
@@ -796,6 +893,7 @@ export function createAppRouter({
           staff,
           series,
           episodes: mainEpisodes,
+          externalLinks,
           canViewDownloadProgress: admin,
         },
       });

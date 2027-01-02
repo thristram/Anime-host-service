@@ -154,6 +154,13 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     rank: 12,
     totalEpisodes: 12,
     summary: 'Frieren continues north.',
+    officialWebsite: 'https://frieren-anime.jp/',
+    externalRefs: [
+      { provider: 'bangumi', entityType: 'subject', externalId: '400602', url: 'https://bgm.tv/subject/400602', mappingStatus: 'AUTO_VERIFIED' },
+      { provider: 'tmdb', entityType: 'tv', externalId: '209867', url: 'https://www.themoviedb.org/tv/209867', mappingStatus: 'MANUAL_PINNED' },
+      { provider: 'anilist', entityType: 'subject', externalId: '154587', mappingStatus: 'REJECTED' },
+      { provider: 'mikanani', entityType: 'subject', externalId: '3141', url: 'https://mikanani.me/Home/Bangumi/3141', mappingStatus: 'MANUAL_PINNED' },
+    ],
     tags: [{ name: '奇幻' }, { name: '治愈' }],
     staff: [{ roleCode: 'ANIME_PRODUCTION', roleLabel: '动画制作', person: { names: { zh: 'MADHOUSE' } } }],
     characters: [{ character: { id: 'c1', names: { zh: '芙莉莲' } }, roleType: '主角', voiceActors: [{ names: { zh: '种崎敦美' } }] }],
@@ -402,6 +409,13 @@ test('/api/app/* BFF serves schedule, library, search, progress, and gates downl
     assert.equal(nonAdminDetail.data.characters[0].cv, '种崎敦美');
     assert.equal(nonAdminDetail.data.characters[0].role, '主角');
     assert.equal(nonAdminDetail.data.staff[0].role, '动画制作');
+    assert.deepEqual(
+      nonAdminDetail.data.externalLinks.map((l) => l.site),
+      ['bangumi', 'tmdb', 'official']
+    );
+    assert.equal(nonAdminDetail.data.externalLinks[0].url, 'https://bgm.tv/subject/400602');
+    assert.equal(nonAdminDetail.data.externalLinks[1].url, 'https://www.themoviedb.org/tv/209867');
+    assert.equal(nonAdminDetail.data.externalLinks[2].url, 'https://frieren-anime.jp/');
 
     // Non-admin download mutation must return 403 ADMIN_REQUIRED
     const forbiddenDl = await fetch(`${baseUrl}/api/app/progress/download`, {
