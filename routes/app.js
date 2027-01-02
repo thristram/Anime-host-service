@@ -157,7 +157,16 @@ function deriveWeekday(subject) {
   return 1;
 }
 
-function deriveSeasonGroup(airDate) {
+function deriveSeasonGroup(airDate, debutSeason = null) {
+  // Prefer AKS's cutoff-aware debutSeason (e.g. 2026-12-31 -> debutSeason "2027-01" -> "2027 · 冬季")
+  const seasonSource = String(debutSeason || '').trim();
+  const ds = seasonSource.match(/^(\d{4})-(\d{2})$/);
+  if (ds) {
+    const y = ds[1];
+    const month = Number(ds[2]);
+    const label = month <= 3 ? '冬季' : month <= 6 ? '春季' : month <= 9 ? '夏季' : '秋季';
+    return `${y} · ${label}`;
+  }
   if (!airDate) return '未知季度';
   const m = String(airDate).match(/^(\d{4})-(\d{2})/);
   if (m) {
@@ -169,6 +178,45 @@ function deriveSeasonGroup(airDate) {
   const yOnly = String(airDate).match(/^(\d{4})$/);
   if (yOnly) return `${yOnly[1]} 年`;
   return '未知季度';
+}
+
+function computeNextEpisodeSchedule(subject, episodes = [], { airStatus = 'airing', now = new Date() } = {}) {
+  if (airStatus === 'finished') {
+    return { nextEpisodeAirDate: null, nextEpisodeNumber: null };
+  }
+  if (airStatus === 'upcoming') {
+    return { nextEpisodeAirDate: subject?.airDate || null, nextEpisodeNumber: 1 };
+  }
+  const todayIso = now.toISOString().slice(0, 10);
+  const main = Array.isArray(episodes)
+    ? episodes
+        .filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
+        .slice()
+        .sort((a, b) => Number(a.epNumber ?? a.sort ?? 0) - Number(b.epNumber ?? b.sort ?? 0))
+    : [];
+  const nextEp = main.find((e) => {
+    const airStr = String(e.airDate || e.airdate || '').slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(airStr) && airStr >= todayIso;
+  });
+  if (nextEp) {
+    return {
+      nextEpisodeAirDate: String(nextEp.airDate || nextEp.airdate).slice(0, 10),
+      nextEpisodeNumber: Number(nextEp.epNumber ?? nextEp.sort ?? 0) || null,
+    };
+  }
+  // Fallback for airing shows without future episode dates entered yet: next occurrence of broadcastWeekday
+  const wd = deriveWeekday(subject);
+  if (wd >= 1 && wd <= 7) {
+    const todayDay = now.getUTCDay();
+    const todayIsoWd = todayDay === 0 ? 7 : todayDay;
+    const delta = (wd - todayIsoWd + 7) % 7;
+    const nextDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + delta));
+    return {
+      nextEpisodeAirDate: nextDate.toISOString().slice(0, 10),
+      nextEpisodeNumber: null,
+    };
+  }
+  return { nextEpisodeAirDate: null, nextEpisodeNumber: null };
 }
 
 export function deriveUnifiedWatchStatus({
@@ -290,7 +338,11 @@ function deriveAirStatus(subject, { totalEpisodes, mainEpisodeCount = 0, airedEp
   return 'finished';
 }
 
-function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSize = 'common' } = {}) {
+function shapeCard(
+  subject,
+  colItem,
+  { episodes = [], now = new Date(), coverSize = 'common', isContinuing = false } = {}
+) {
   const progress = summarizeUserProgress(colItem, episodes);
   const mainEpisodes = Array.isArray(episodes)
     ? episodes.filter((e) => !e.episodeType || String(e.episodeType).toUpperCase() === 'MAIN' || e.type === 0)
@@ -312,10 +364,23 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSiz
   const airedEpisodes = airStatus === 'finished' && totalEpisodes > 0
     ? totalEpisodes
     : (totalEpisodes > 0 ? Math.min(rawAiredEpisodes, totalEpisodes) : rawAiredEpisodes);
+  const isLongRunning = Boolean(
+    subject?.broadcast?.runType === 'LONG_RUNNING' || subject?.broadcast?.isOngoing === true
+  );
+  const continuingFlag = Boolean(isContinuing && !isLongRunning);
+  const { nextEpisodeAirDate, nextEpisodeNumber } = computeNextEpisodeSchedule(subject, episodes, {
+    airStatus,
+    now,
+  });
   const displayTitle = subject.names?.zh || subject.names?.en || subject.names?.original || 'Unknown';
   const studioEdge = Array.isArray(subject.staff)
     ? subject.staff.find((s) => /动画制作|animation production|animation work|studio|anime_production/i.test(String(s.roleLabel || s.roleCode || s.role || s.position || '')))
     : null;
+  const seasonGroup = isLongRunning
+    ? '长篇连载'
+    : continuingFlag
+      ? '跨季续播'
+      : deriveSeasonGroup(subject.airDate, subject?.broadcast?.debutSeason);
 
   return {
     id: subject.id,
@@ -325,7 +390,11 @@ function shapeCard(subject, colItem, { episodes = [], now = new Date(), coverSiz
     format: subject.format || 'TV',
     originCountry: String(subject?.broadcast?.originCountry || 'UNKNOWN').toUpperCase(),
     airDate: subject.airDate || null,
-    seasonGroup: deriveSeasonGroup(subject.airDate),
+    seasonGroup,
+    isContinuing: continuingFlag,
+    isLongRunning,
+    nextEpisodeAirDate,
+    nextEpisodeNumber,
     weekday: deriveWeekday(subject),
     coverUrl: resolveCoverUrl(subject.images, subject.externalRefs, { size: coverSize }),
     score: subject.score ?? null,
@@ -419,10 +488,13 @@ export function createAppRouter({
           const r = await aksClient.getSchedule(
             {
               seasons: [aksSeasonCode],
+              formats: ['TV', 'WEB', 'MOVIE', 'OVA'],
+              originCountries: ['ALL'],
+              includeLongRunning: true,
               groupBy: 'WEEKDAY',
               sortBy: aksSortBy,
               includeNsfw: false,
-              limit: 200,
+              limit: 500,
             },
             { bearerToken }
           );
@@ -500,7 +572,12 @@ export function createAppRouter({
           if (requestedSeason === 'winter' && isYearOnlyPlaceholder(mergedSubj, episodes, now)) {
             return null;
           }
-          const card = shapeCard(mergedSubj, colMap[baseSubj.id], { episodes, now, coverSize: 'medium' });
+          const card = shapeCard(mergedSubj, colMap[baseSubj.id], {
+            episodes,
+            now,
+            coverSize: 'medium',
+            isContinuing: Boolean(entry?.isContinuing),
+          });
           byWeekday[card.weekday]?.push(card);
           return card;
         })
@@ -727,6 +804,84 @@ export function createAppRouter({
         success: false,
         message: 'Failed to load anime detail',
         error: error.message,
+      });
+    }
+  });
+
+  // GET /api/app/search/trending (6h cached dynamic seasonal hot anime & studios from AKS)
+  const TRENDING_TTL_MS = 6 * 60 * 60 * 1000;
+  let trendingCache = { expiresAt: 0, data: null };
+
+  function compactTrendingTitle(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    // Keep concise display titles for compact search chips (trim subtitles after full-width colon / Season suffixes)
+    const primary = s.split(/[：:～~]/)[0].trim();
+    const cleaned = primary.replace(/\s+(?:第[一二三四五六七八九十\d]+[季期部]|Season\s*\d+|Part\s*\d+).*$/i, '').trim();
+    const chosen = cleaned.length >= 2 ? cleaned : primary;
+    return chosen.length > 14 ? `${chosen.slice(0, 14)}` : chosen;
+  }
+
+  router.get('/search/trending', async (req, res) => {
+    try {
+      const now = nowProvider();
+      if (trendingCache.data && now.getTime() < trendingCache.expiresAt) {
+        res.set('Cache-Control', 'public, s-maxage=21600, stale-while-revalidate=86400');
+        return res.json({ success: true, data: trendingCache.data });
+      }
+      const bearerToken = resolveBearerToken(req);
+      const season = resolveDefaultSeason(now);
+      const aksSeasonCode = toAksSeasonCode(season.year, season.season);
+      const schedResp = await aksClient.getSchedule(
+        {
+          seasons: [aksSeasonCode],
+          formats: ['TV', 'WEB'],
+          originCountries: ['JP'],
+          includeLongRunning: false,
+          includeNsfw: false,
+          sortBy: 'RANK_ASC',
+          limit: 20,
+        },
+        { bearerToken }
+      );
+      const rawItems = schedResp?.data?.items || [];
+      const seen = new Set();
+      const terms = [];
+      for (const entry of rawItems) {
+        const subj = entry?.subject;
+        if (!subj) continue;
+        const label = compactTrendingTitle(subj.names?.zh || subj.names?.en || subj.names?.original);
+        if (label && !seen.has(label.toLowerCase())) {
+          seen.add(label.toLowerCase());
+          terms.push(label);
+        }
+        if (terms.length >= 6) break;
+      }
+      for (const studio of ['MAPPA', 'MADHOUSE', 'A-1 Pictures', 'CloverWorks']) {
+        if (terms.length >= 9) break;
+        if (!seen.has(studio.toLowerCase())) {
+          seen.add(studio.toLowerCase());
+          terms.push(studio);
+        }
+      }
+      const payload = {
+        season: season.id,
+        updatedAt: now.toISOString(),
+        ttlSeconds: Math.floor(TRENDING_TTL_MS / 1000),
+        terms,
+      };
+      trendingCache = { expiresAt: now.getTime() + TRENDING_TTL_MS, data: payload };
+      res.set('Cache-Control', 'public, s-maxage=21600, stale-while-revalidate=86400');
+      return res.json({ success: true, data: payload });
+    } catch (error) {
+      return res.json({
+        success: true,
+        data: {
+          season: resolveDefaultSeason(nowProvider()).id,
+          updatedAt: nowProvider().toISOString(),
+          ttlSeconds: 3600,
+          terms: ['葬送的芙莉莲', '药屋少女', '咒术回战', 'MAPPA', 'MADHOUSE'],
+        },
       });
     }
   });
