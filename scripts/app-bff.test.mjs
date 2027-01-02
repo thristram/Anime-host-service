@@ -658,3 +658,47 @@ test('createAksClient forwards caller bearerToken and caches OAuth2 client_crede
   assert.equal(seenAuthHeaders[2], 'Bearer m2m-token-1');
   assert.equal(tokenFetches, 1);
 });
+
+test('buildExternalLinks hides mikanani from non-admins and honors mapping precedence for admins', async () => {
+  const { buildExternalLinks } = await import('../routes/app.js');
+  const subject = {
+    officialWebsite: 'https://example.com/anime',
+    externalRefs: [
+      { provider: 'bangumi', entityType: 'subject', externalId: '400602', mappingStatus: 'AUTO_VERIFIED' },
+      { provider: 'tmdb', entityType: 'tv', externalId: '209867', mappingStatus: 'AUTO_VERIFIED' },
+      { provider: 'mikanani', entityType: 'subject', externalId: '3100', mappingStatus: 'AUTO_VERIFIED' },
+      { provider: 'mikanani', entityType: 'bangumi', externalId: '3143', mappingStatus: 'MANUAL_PINNED' },
+      { provider: 'mikanani', entityType: 'subject', externalId: '9999', mappingStatus: 'REJECTED' },
+    ],
+  };
+
+  const publicLinks = buildExternalLinks(subject);
+  assert.equal(publicLinks.some((l) => l.site === 'mikanani'), false);
+  assert.deepEqual(
+    publicLinks.map((l) => l.site),
+    ['bangumi', 'tmdb', 'official']
+  );
+
+  const nonAdminLinks = buildExternalLinks(subject, { isAdmin: false });
+  assert.equal(nonAdminLinks.some((l) => l.site === 'mikanani'), false);
+
+  const adminLinks = buildExternalLinks(subject, { isAdmin: true });
+  assert.deepEqual(
+    adminLinks.map((l) => l.site),
+    ['bangumi', 'tmdb', 'mikanani', 'official']
+  );
+  const mikan = adminLinks.find((l) => l.site === 'mikanani');
+  assert.deepEqual(mikan, {
+    site: 'mikanani',
+    label: '蜜柑计划',
+    url: 'https://mikanani.me/Home/Bangumi/3143',
+  });
+
+  // REJECTED-only mikanani is still hidden even for admins
+  const rejectedOnly = buildExternalLinks({
+    externalRefs: [
+      { provider: 'mikanani', entityType: 'subject', externalId: '9999', mappingStatus: 'REJECTED' },
+    ],
+  }, { isAdmin: true });
+  assert.deepEqual(rejectedOnly, []);
+});

@@ -10,6 +10,7 @@ Completed items moved out of [`backlog.md`](backlog.md).
 - Upgraded `/api/app/schedule` to request `formats: ['TV', 'WEB', 'MOVIE', 'OVA']`, `originCountries: ['ALL']`, `includeLongRunning: true`, `limit: 500`, derive `seasonGroup` from AKS `broadcast.debutSeason`, upgrade cover images to `800px` `medium` tier (`normalizeBangumiCoverTier`), and emit `isContinuing`, `isLongRunning`, `nextEpisodeAirDate`, and `nextEpisodeNumber` on `AnimeCard`.
 - Honored authoritative AKS `broadcast.airStatus` and `mainEpisodeCount` in `/api/app/library` and `/api/app/anime/:id` for accurate finished-air detection and progress totals.
 - Added 6-hour cached `GET /api/app/search/trending` computing dynamic seasonal trending titles & studios from AKS.
+- Exposed public `externalLinks` (`bangumi`, `tmdb`, `anilist`, `mal`, `anidb`, `official`; excluding `REJECTED` refs) on `GET /api/app/anime/:aksSubjectId`, plus admin-only `mikanani` (`蜜柑计划`) strictly when `req.auth.isAdmin === true`, verified with `scripts/app-bff.test.mjs`.
 
 ---
 

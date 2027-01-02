@@ -461,6 +461,14 @@ const PUBLIC_EXTERNAL_SITES = [
   },
 ];
 
+const ADMIN_EXTERNAL_SITES = [
+  {
+    site: 'mikanani',
+    label: '蜜柑计划',
+    fallbackUrl: (id) => `https://mikanani.me/Home/Bangumi/${encodeURIComponent(id)}`,
+  },
+];
+
 function externalRefRank(status) {
   switch (String(status || '').toUpperCase()) {
     case 'MANUAL_PINNED': return 3;
@@ -470,14 +478,17 @@ function externalRefRank(status) {
   }
 }
 
-export function buildExternalLinks(subject) {
+export function buildExternalLinks(subject, { isAdmin = false } = {}) {
   const refs = Array.isArray(subject?.externalRefs) ? subject.externalRefs : [];
+  const allowedSites = isAdmin
+    ? [...PUBLIC_EXTERNAL_SITES, ...ADMIN_EXTERNAL_SITES]
+    : PUBLIC_EXTERNAL_SITES;
   const bestBySite = new Map();
 
   for (const ref of refs) {
     if (!ref || String(ref.mappingStatus || '').toUpperCase() === 'REJECTED') continue;
     const provider = String(ref.provider || '').trim().toLowerCase();
-    const spec = PUBLIC_EXTERNAL_SITES.find((s) => s.site === provider);
+    const spec = allowedSites.find((s) => s.site === provider);
     if (!spec) continue;
 
     const extId = String(ref.externalId || '').trim();
@@ -499,7 +510,7 @@ export function buildExternalLinks(subject) {
   }
 
   const out = [];
-  for (const spec of PUBLIC_EXTERNAL_SITES) {
+  for (const spec of allowedSites) {
     const hit = bestBySite.get(spec.site);
     if (hit) {
       out.push({ site: hit.site, label: hit.label, url: hit.url });
@@ -880,7 +891,7 @@ export function createAppRouter({
         name: edge.person?.names?.zh || edge.person?.names?.en || edge.person?.names?.original || edge.name || '',
       }));
 
-      const externalLinks = buildExternalLinks(subject);
+      const externalLinks = buildExternalLinks(subject, { isAdmin: admin });
 
       return res.json({
         success: true,
