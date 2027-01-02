@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import vercelHandler from '../api/index.js';
 import { createApp } from '../app.js';
 import TorrentManager from '../lib/data_manager/TorrentManager.js';
+import CustomerCollectionManager from '../lib/data_manager/CustomerCollectionManager.js';
 
 function startTestServer(app) {
   return new Promise((resolve) => {
@@ -151,4 +152,22 @@ test('TorrentManager parses Mikanani RSS, matches longest keyword, and enriches 
   assert.equal(files[0].tasks.length, 1);
   assert.equal(files[0].tasks[0].type, 'torrent');
   assert.equal(files[0].tasks[0].initialized, true);
+});
+
+test('CustomerCollectionManager.exportCustomerCollection strictly filters collected === true by default', () => {
+  const mgr = new CustomerCollectionManager();
+  // Active collected anime
+  mgr.addCollectionItem({ contentType: 2, contentId: 'aks_active', refId: 'aks_active', customerId: 'usr_1', statusType: 65, status: 1 });
+  mgr.addCollectionItem({ contentType: 2, contentId: 'aks_active', refId: 'aks_active', customerId: 'usr_1', statusType: 50, status: 2 });
+  // Soft-uncollected anime (statusType=65, status=0) with historical watch progress
+  mgr.addCollectionItem({ contentType: 2, contentId: 'aks_uncollected', refId: 'aks_uncollected', customerId: 'usr_1', statusType: 65, status: 0 });
+  mgr.addCollectionItem({ contentType: 7, contentId: 'ep_1', refId: 'aks_uncollected', customerId: 'usr_1', statusType: 52, status: 1 });
+  // Orphan non-65 row (no statusType=65 row at all)
+  mgr.addCollectionItem({ contentType: 2, contentId: 'aks_orphan', refId: 'aks_orphan', customerId: 'usr_1', statusType: 50, status: 1 });
+
+  const defaultExport = mgr.exportCustomerCollection();
+  assert.deepEqual(defaultExport.map((item) => item.contentId), ['aks_active']);
+
+  const allExport = mgr.exportCustomerCollection({ includeUncollected: true });
+  assert.deepEqual(allExport.map((item) => item.contentId).sort(), ['aks_active', 'aks_orphan', 'aks_uncollected']);
 });

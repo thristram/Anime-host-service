@@ -174,7 +174,8 @@ router.get('/', async (req, res) => {
     }
     const collectionManager = new CustomerCollectionManager();
     await collectionManager.getCustomerAnimeCollection(customerId);
-    const collectionData = collectionManager.exportCustomerCollection();
+    const includeUncollected = String(req.query.includeUncollected || '').toLowerCase() === 'true';
+    const collectionData = collectionManager.exportCustomerCollection({ includeUncollected });
     res.json({
       success: true,
       message: 'Success',

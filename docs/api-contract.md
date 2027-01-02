@@ -96,7 +96,7 @@ Returns all keywords for one `aksSubjectId`.
 ## Collection & Progress (`/api/collection`)
 
 ### `GET /api/collection`
-Returns aggregated collection items for the caller's `customerId`:
+Returns aggregated **actively collected** (`statusType=65, status=1`) items for the caller's `customerId` (matching `/api/app/library`). Pass `?includeUncollected=true` only for diagnostics that need soft-uncollected (`statusType=65, status=0`) or orphan rows.
 ```json
 {
   "success": true,
@@ -123,9 +123,14 @@ Ensures an `anime_preferences` row exists and records `statusType=65` (collected
 ```
 Response (`201`): `{ success: true, message: "Collection updated successfully", data: { aksSubjectId, preference } }`.
 
+### `POST /api/collection/anime/uncollect`
+Body: `{ "aksSubjectId": "aks_subj_..." }` (or `{ "animeId": "..." }`)
+Soft-uncollects the anime (`statusType=65, status=0`) while preserving historical watch/download progress (`statusType=50/51/52/3`) and acting as a tombstone so Trakt sync will not re-collect it.
+
 ### `DELETE /api/collection/anime`
-Body: `{ "animeId": "aks_subj_..." }`
-Deletes all collection records matching caller's `customerId` and `refId = animeId`.
+Body: `{ "animeId": "aks_subj_...", "mode": "soft" | "hard" }` (query `?mode=soft|hard` also supported; defaults to `hard`).
+- `mode: "soft"` (used by ADH & Cour): sets `statusType=65, status=0` so the anime immediately disappears from both ADH and Cour without destroying watch history or letting Trakt sync resurrect it.
+- `mode: "hard"`: deletes all collection records matching caller's `customerId` and `refId = animeId`.
 
 ### `POST /api/collection/status`
 Upserts a single status row (`contentType`, `contentId`, `refId`, `statusType`, `status`, optional `context`).
@@ -186,20 +191,23 @@ Response:
 ## Cour App BFF (`/api/app`)
 
 ### `GET /api/app/schedule?year=&season=&sortBy=rank|score|airDate`
-Returns seasonal schedule grouped by weekday (`1=Mon..7=Sun`) merged with the caller's collection & episode watch state.
+Returns seasonal schedule (`formats: ['TV', 'WEB', 'MOVIE', 'OVA']`, `originCountries: ['ALL']`, `includeLongRunning: true`, `limit: 500`) grouped by weekday (`1=Mon..7=Sun`) merged with the caller's collection & episode watch state.
 - `year` range: `2010` .. `currentYear + 1`; `season`: `winter | spring | summer | fall`.
 - If omitted, applies the **30-day lookahead default** (switches to the next season when `≤ 30` days remain in the current season).
-- Filters out year-only TBA placeholder entries (`YYYY-01-01` with 0 episodes and no broadcast time) from Winter schedules, exposes `originCountry` (`JP|CN|KR|US|UNKNOWN`) on every card, and emits `Server-Timing`.
+- Derives `seasonGroup` from authoritative AKS `broadcast.debutSeason` (e.g., `2026-12-31` → `2027 · 冬季`), upgrades cover URLs to `800px` `medium` tier via `normalizeBangumiCoverTier()`, excludes year-only TBA placeholders, exposes `originCountry`, `isContinuing`, `isLongRunning`, `nextEpisodeAirDate`, and `nextEpisodeNumber` on every card, and emits `Server-Timing`.
 
 ### `GET /api/app/library`
-Returns all collected anime (`statusType=65, status=1`) hydrated with AKS metadata, unified `watchStatus` (`deriveUnifiedWatchStatus`), summary counts (`total`, `watched`, `following`, `waiting`, `withdrawn`, `interested`), and `lastUpdate` / `lastWatchedAt`. Skips ADH `statusType=51` rows via `getCustomerWatchCollection()`.
+Returns all collected anime (`statusType=65, status=1`) hydrated with AKS metadata (honoring AKS `broadcast.airStatus` and `mainEpisodeCount` for finished-air state & episode progress totals), unified `watchStatus` (`deriveUnifiedWatchStatus`), `nextEpisodeAirDate` / `nextEpisodeNumber`, summary counts (`total`, `watched`, `following`, `waiting`, `withdrawn`, `interested`), and `lastUpdate` / `lastWatchedAt`. Skips ADH `statusType=51` rows via `getCustomerWatchCollection()`.
 
 ### `GET /api/app/anime/:aksSubjectId`
-Returns rich anime detail (synopsis, tags, characters + CV, staff, related anime series with covers, main episodes with per-episode `aired: bool`, `watched: bool`, and `progress: 0..100` from `statusType=52`) in a single AKS hop (`include=episodes,characters,staff,workMembers&refresh=snapshot`) parallelized with single-subject MongoDB lookup.
+Returns rich anime detail (synopsis, tags, characters + CV, staff, related anime series with covers, main episodes with per-episode `aired: bool`, `watched: bool`, and `progress: 0..100` from `statusType=52`, preserving AKS partial `airDate` precision and honoring `broadcast.airStatus` / `mainEpisodeCount`) in a single AKS hop (`include=episodes,characters,staff,workMembers&refresh=snapshot`) parallelized with single-subject MongoDB lookup.
 - For admin callers (`req.auth.isAdmin === true`), also includes `canViewDownloadProgress: true` and per-episode `downloadStatus` (`statusType=51`).
 
 ### `GET /api/app/search?q=&scope=all|anime|character|person&year=&season=`
 Runs `getCustomerWatchCollection()` in parallel with a single fast AKS `POST /v1/search` (`fallback: "local", fast: true, expandRelatedAnime: true`, 60s in-memory cache). Returns deduplicated `ANIME` cards with `matchType` and localized `matchLabel` (e.g., `动画制作 · MAPPA`, `声优 · 种崎敦美（芙莉莲）`, `角色 · 芙莉莲（CV: 种崎敦美）`), or browses by `year` + `season` when `q` is empty.
+
+### `GET /api/app/search/trending`
+Returns dynamically computed seasonal trending search suggestions (top-ranked current-season anime titles + popular studios, cached in memory for 6 hours with automatic fallback to curated defaults if AKS is unreachable).
 
 ### `POST /api/app/progress/episode`
 Body: `{ "aksSubjectId": "...", "aksEpisodeId": "...", "episodeNumber": 1, "watched": true }`
@@ -232,7 +240,7 @@ Body: `{ "code": "...", "state": "..." }`
 Validates state, exchanges authorization code, stores AES-256-GCM encrypted tokens, and triggers an initial pull.
 
 ### `POST /api/integrations/sync` / `POST /api/integrations/:provider/sync`
-Pulls watched history (paginated `/sync/watched/shows?extended=progress` + `/sync/history/episodes` fallback) and half-watched playback progress (`/sync/playback/episodes`) into `statusType=52`, auto-collects matched shows (`statusType=65`), reconciles `statusType=50`, and flushes pending `sync_outbox` retries.
+Pulls watched history (paginated `/sync/watched/shows?extended=progress` + `/sync/history/episodes` fallback) and half-watched playback progress (`/sync/playback/episodes`) into `statusType=52`, auto-collects brand-new matched shows (`statusType=65, status=1`) while respecting explicit soft-uncollect tombstones (`statusType=65, status=0`), reconciles `statusType=50`, and flushes pending `sync_outbox` retries.
 
 ### `DELETE /api/integrations/:provider`
 Revokes the token (best-effort) and removes the stored integration.

@@ -4,6 +4,15 @@ Completed items moved out of [`backlog.md`](backlog.md).
 
 ---
 
+## Strict Collection Filtering (`GET /api/collection`), Schedule Enrichment & Dynamic Trending Search *(Implemented & Verified)*
+- Updated `CustomerCollectionManager.exportCustomerCollection()` and `GET /api/collection` to strictly filter `collected === true` (`statusType=65, status=1`) by default (matching `/api/app/library`), preventing soft-uncollected or orphan rows from reappearing in ADH; added `?includeUncollected=true` for diagnostics.
+- Updated `syncDispatcher.pullFromProvider()` to respect explicit soft-uncollect tombstones (`existing.collected === false`) so Trakt sync never resurrects an explicitly removed anime while still auto-collecting newly watched Trakt shows.
+- Upgraded `/api/app/schedule` to request `formats: ['TV', 'WEB', 'MOVIE', 'OVA']`, `originCountries: ['ALL']`, `includeLongRunning: true`, `limit: 500`, derive `seasonGroup` from AKS `broadcast.debutSeason`, upgrade cover images to `800px` `medium` tier (`normalizeBangumiCoverTier`), and emit `isContinuing`, `isLongRunning`, `nextEpisodeAirDate`, and `nextEpisodeNumber` on `AnimeCard`.
+- Honored authoritative AKS `broadcast.airStatus` and `mainEpisodeCount` in `/api/app/library` and `/api/app/anime/:id` for accurate finished-air detection and progress totals.
+- Added 6-hour cached `GET /api/app/search/trending` computing dynamic seasonal trending titles & studios from AKS.
+
+---
+
 ## Cour Mobile BFF, Watch Progress Isolation (`statusType=52`), Trakt Sync & Performance *(Implemented & Verified in Production)*
 - Implemented isolated episode watch progress (`statusType=52`, including `status=2` partial playback progress) and strict collection contract (`statusType=65`, soft-uncollect, plus `scripts/backfill-collection-status.js`).
 - Implemented unified `watchStatus` reconciliation (`deriveUnifiedWatchStatus`), per-episode `aired` calculation (`computeEpisodeAiredMap`), and automatic aired-episode backfill in `POST /api/app/progress/season` when marking a season Completed without `episodeIds`.

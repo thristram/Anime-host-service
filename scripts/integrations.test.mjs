@@ -360,6 +360,25 @@ test('TraktProvider + SyncDispatcher map episodeOffset outbound and pull multi-s
   // Must NEVER write ADH download statusType=51
   assert.equal(writtenCollectionOps.some((o) => o.statusType === 51), false);
 
+  // Explicit soft-uncollect tombstone test: if a user soft-uncollected aks_oshi_s1 (collected: false),
+  // Trakt pull must NOT overwrite statusType=65 back to 1 for aks_oshi_s1 while still auto-collecting aks_oshi_s3.
+  const tombstoneOps = [];
+  const tombstoneDispatcher = createSyncDispatcher({
+    oauthEngine: engine,
+    aksClient: mockAksClient,
+    integrationModel,
+    outboxModel: { find: () => ({ limit: async () => [] }) },
+    collectionManagerFactory: () => ({
+      async getCustomerWatchCollection() {
+        return { aks_oshi_s1: { contentId: 'aks_oshi_s1', collected: false, watchStatus: 1 } };
+      },
+      async updateCustomerCollection(ops) { tombstoneOps.push(...ops); },
+    }),
+  });
+  await tombstoneDispatcher.pullFromProvider('60000215', 'trakt');
+  assert.equal(tombstoneOps.some((o) => o.refId === 'aks_oshi_s1' && o.statusType === 65 && o.status === 1), false);
+  assert.equal(tombstoneOps.some((o) => o.refId === 'aks_oshi_s3' && o.statusType === 65 && o.status === 1), true);
+
   // Fallback test: when Trakt /sync/watched/shows omits `seasons` (Trakt Discussion #775),
   // TraktProvider must automatically fall back to /sync/history/episodes and still reconcile episodes.
   const fallbackFetch = async (url) => {
